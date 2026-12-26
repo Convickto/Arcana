@@ -1,0 +1,587 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CARD_CATALOG, CARD_MAP, DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30 } from '../data/cards';
+import { ELEMENT_ORDER, getElementalModifier, getElementBalanceStats } from '../data/elements';
+import {
+  castSpell,
+  createInitialGameState,
+  createOnlineGameState,
+  createPlayerView,
+  computeNextAiAction,
+  summonCreature,
+  evolveCreature,
+  endTurn,
+  resolveAttack,
+  canEvolveCreature,
+  equipRelic,
+  getCreatureCurrentDef,
+  getCreatureMaxDef,
+  getCreatureAttack
+} from './engine';
+import {
+  getDifficultyForLevel,
+  getLevelFromXp,
+  validateDeck
+} from '../shared/protocol';
+import { runBalanceSimulation } from './simulator';
+
+function deterministicRng() {
+  let s = 1234567;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+test('card catalog matches GDD 0.1 exact count (18 creatures, 6 spells, 6 relics = 30)', () => {
+  const creatures = CARD_CATALOG.filter((c) => c.category === 'creature');
+  const stage1 = creatures.filter((c) => c.stage === 1);
+  const evolved = creatures.filter((c) => (c.stage ?? 1) >= 2);
+  const spells = CARD_CATALOG.filter((c) => c.category === 'spell');
+  const relics = CARD_CATALOG.filter((c) => c.category === 'relic');
+
+  assert.equal(CARD_CATALOG.length, 30);
+  assert.equal(stage1.length, 6);
+  assert.equal(evolved.length, 12);
+  assert.equal(creatures.length, 18);
+  assert.equal(spells.length, 6);
+  assert.equal(relics.length, 6);
+});
+
+test('asymmetric elemental matrix is non-circular and balanced across all 6 elements', () => {
+  // Check asymmetry: Water beats Fire (+1), Fire is resisted by Water (-1),
+  // Earth is NOT +1 vs Fire in offense (0) even though Fire is -1 vs Earth.
+  assert.equal(getElementalModifier('water', 'fire'), 1);
+  assert.equal(getElementalModifier('fire', 'water'), -1);
+  assert.equal(getElementalModifier('fire', 'earth'), -1);
+  assert.equal(getElementalModifier('earth', 'fire'), 0);
+
+  for (const el of ELEMENT_ORDER) {
+    const stats = getElementBalanceStats(el);
+    assert.equal(
+      stats.netIndex,
+      0,
+      `Element ${el} netIndex should be exactly balanced at 0, got ${stats.netIndex}`
+    );
+  }
+});
+
+test('newly summoned creature cannot evolve on same turn, can evolve next turn preserving damage and relic', () => {
+  const deck = Array(30).fill('ignis_001');
+  deck[0] = 'relic_001'; // Garra de Obsidiana (+1 ATK)
+  let state = createInitialGameState(deck, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  // Put ignis_001 in slot 0 and relic_001 in hand
+  state.players.player.hand = ['ignis_001', 'relic_001', 'ignis_001'];
+  state.players.player.energy = 5;
+
+  const summoned = summonCreature(state, 'player', 0, 0);
+  assert.equal(summoned.ok, true);
+  state = summoned.state;
+
+  // Cannot evolve immediately on summon turn
+  const checkSameTurn = canEvolveCreature(state, 'player', 0);
+  assert.equal(checkSameTurn.allowed, false);
+
+  // Equip relic
+  const rel = equipRelic(state, 'player', 0, 0);
+  assert.equal(rel.ok, true);
+  state = rel.state;
+
+  // Simulate 2 damage taken
+  state.players.player.board[0]!.damageTaken = 2;
+
+  // Pass player turn -> AI turn -> player turn 2
+  state = endTurn(state);
+  state = endTurn(state);
+  state.players.player.energy = 5;
+
+  const checkNextTurn = canEvolveCreature(state, 'player', 0);
+  assert.equal(checkNextTurn.allowed, true);
+  assert.equal(checkNextTurn.options.length, 3); // Ignis has 3 branches: Draconar, Bastião, Solarion
+
+  // Evolve into Ignis Bastião (cost 5, 2 ATK / 6 DEF)
+  const evo = evolveCreature(state, 'player', 0, 'ignis_003');
+  assert.equal(evo.ok, true);
+  // Check balanced evolution cost curve across catalog
+  for (const c of CARD_CATALOG) {
+    if (c.category === 'creature' && c.stage === 2) assert.equal(c.cost, 5, `${c.id} Stage II should cost 5`);
+    if (c.category === 'creature' && c.stage === 3) assert.equal(c.cost, 7, `${c.id} Stage III should cost 7`);
+  }
+  const c = evo.state.players.player.board[0]!;
+  assert.equal(c.cardId, 'ignis_003');
+  assert.equal(getCreatureAttack(c), 3); // 2 base + 1 relic kept!
+  assert.equal(getCreatureMaxDef(c), 6);
+  assert.equal(getCreatureCurrentDef(c), 4); // 6 - 2 preserved damage!
+  assert.equal(c.relics.includes('relic_001'), true);
+});
+
+test('direct attack to open slot damages enemy core and triggers victory at 0 HP', () => {
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  state.players.player.hand = ['ignis_005']; // Brasa-Pálida (3 ATK, +1 vs core = 4 dmg)
+  state.players.player.energy = 4;
+  state.players.ai.board = [null, null, null];
+  state.players.ai.coreHp = 4;
+
+  const s = summonCreature(state, 'player', 0, 1);
+  assert.equal(s.ok, true);
+  const atk = resolveAttack(s.state, 'player', 1);
+  assert.equal(atk.ok, true);
+  assert.equal(atk.damageDealt, 4);
+  assert.equal(atk.state.players.ai.coreHp, 0);
+  assert.equal(atk.state.status, 'victory');
+});
+
+test('Monte Carlo balance simulator proves Direct Evolution outperforms Hand Card Evolution', () => {
+  const direct = runBalanceSimulation({
+    deckSize: 30,
+    energyModel: 'auto',
+    boardSlots: 3,
+    evolutionMode: 'direct',
+    iterations: 200,
+    seed: 99
+  });
+  const handCard = runBalanceSimulation({
+    deckSize: 30,
+    energyModel: 'auto',
+    boardSlots: 3,
+    evolutionMode: 'hand_card',
+    iterations: 200,
+    seed: 99
+  });
+  assert.ok(
+    direct.evolutionConsistency > handCard.evolutionConsistency,
+    `Expected direct (${direct.evolutionConsistency}%) > handCard (${handCard.evolutionConsistency}%)`
+  );
+  assert.ok(
+    direct.deadHandRate <= handCard.deadHandRate,
+    `Expected direct deadHand (${direct.deadHandRate}%) <= handCard (${handCard.deadHandRate}%)`
+  );
+});
+
+test('starter decks contain only valid catalog IDs and 30 cards', () => {
+  assert.equal(DEFAULT_PLAYER_DECK_30.length, 30);
+  assert.equal(AI_DECK_NYMPHA_CONTROL_30.length, 30);
+  for (const id of [...DEFAULT_PLAYER_DECK_30, ...AI_DECK_NYMPHA_CONTROL_30]) {
+    assert.ok(CARD_MAP[id], `Missing card definition for ${id}`);
+  }
+});
+
+test('validateDeck enforces size, max 3 copies, Stage I creatures, and minimum creature count', () => {
+  assert.equal(validateDeck(DEFAULT_PLAYER_DECK_30).valid, true);
+  assert.equal(validateDeck(AI_DECK_NYMPHA_CONTROL_30).valid, true);
+
+  // Wrong deck size
+  assert.equal(validateDeck(DEFAULT_PLAYER_DECK_30.slice(0, 29)).valid, false);
+
+  // 4 copies of same card rejected
+  const tooManyCopies = [...DEFAULT_PLAYER_DECK_30];
+  tooManyCopies[0] = 'ignis_001';
+  tooManyCopies[1] = 'ignis_001';
+  tooManyCopies[2] = 'ignis_001';
+  tooManyCopies[3] = 'ignis_001';
+  assert.equal(validateDeck(tooManyCopies).valid, false);
+
+  // Evolved creature rejected in starting deck
+  const withEvolved = [...DEFAULT_PLAYER_DECK_30];
+  withEvolved[0] = 'ignis_002';
+  assert.equal(validateDeck(withEvolved).valid, false);
+
+  // Unknown card ID rejected
+  const withUnknown = [...DEFAULT_PLAYER_DECK_30];
+  withUnknown[0] = 'fake_999';
+  assert.equal(validateDeck(withUnknown).valid, false);
+});
+
+test('createPlayerView enforces Fog of War and flips perspective cleanly per seat', () => {
+  let state = createOnlineGameState(
+    'Marina',
+    DEFAULT_PLAYER_DECK_30,
+    'Lucas',
+    AI_DECK_NYMPHA_CONTROL_30,
+    deterministicRng()
+  );
+  state.players.player.hand = ['ignis_001', 'spell_001'];
+  state.players.ai.hand = ['nympha_001', 'spell_004', 'relic_002'];
+  state.status = 'victory'; // player seat ('Marina') won
+
+  const p1View = createPlayerView(state, 'player', { roomCode: 'ABC123' });
+  const p2View = createPlayerView(state, 'ai', { roomCode: 'ABC123' });
+
+  // Perspective names and relative status flip cleanly
+  assert.equal(p1View.me.name, 'Marina');
+  assert.equal(p1View.opponent.name, 'Lucas');
+  assert.equal(p1View.status, 'victory');
+
+  assert.equal(p2View.me.name, 'Lucas');
+  assert.equal(p2View.opponent.name, 'Marina');
+  assert.equal(p2View.status, 'defeat');
+
+  // Fog of War: opponent object has counts only, never hand IDs or deck array
+  assert.equal(p1View.opponent.handCount, 3);
+  assert.equal('hand' in p1View.opponent, false);
+  assert.equal('deck' in p1View.opponent, false);
+
+  assert.equal(p2View.opponent.handCount, 2);
+  assert.equal('hand' in p2View.opponent, false);
+  assert.equal('deck' in p2View.opponent, false);
+});
+
+test('leveled bot algorithm scales with player level and plays smarter lines at higher tiers', () => {
+  assert.equal(getLevelFromXp(0), 1);
+  assert.equal(getDifficultyForLevel(1), 'iniciante');
+  assert.equal(getDifficultyForLevel(3), 'intermediario');
+  assert.equal(getDifficultyForLevel(7), 'avancado');
+  assert.equal(getDifficultyForLevel(12), 'mestre');
+
+  // Setup a board where AI has lethal via buff_attack_2 on open lane (player HP = 4, AI creature = 2 ATK)
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  state.activeSide = 'ai';
+  state.phase = 'summon';
+  state.players.player.coreHp = 4;
+  state.players.player.board = [null, null, null];
+  state.players.ai.energy = 3;
+  state.players.ai.hand = ['spell_003']; // Fúria da Forja (+2 ATK)
+  state.players.ai.board = [
+    {
+      instanceId: 'ai_1',
+      cardId: 'nympha_001', // 2 ATK / 3 DEF
+      slot: 0,
+      currentDef: 3,
+      maxDef: 3,
+      damageTaken: 0,
+      baseAttack: 2,
+      tempAttackBonus: 0,
+      tempDefBonus: 0,
+      permanentAttackBonus: 0,
+      permanentDefBonus: 0,
+      relics: [],
+      turnsOnBoard: 1,
+      hasAttackedThisTurn: false,
+      evolvedThisTurn: false,
+      shellUsedThisTurn: false,
+      evolutionHistory: ['nympha_001']
+    },
+    null,
+    null
+  ];
+
+  // Beginner skips buff spell optimization and swings directly (missing immediate lethal)
+  const beginnerAction = computeNextAiAction(state, 'iniciante');
+  assert.equal(beginnerAction.type, 'attack');
+
+  // Advanced & Master spot the exact lethal buff_attack_2 + open lane combo
+  const advancedAction = computeNextAiAction(state, 'avancado');
+  const masterAction = computeNextAiAction(state, 'mestre');
+  assert.equal(advancedAction.type, 'spell');
+  assert.equal(masterAction.type, 'spell');
+});
+
+test('createPlayerView provides sorted unordered deckRemaining and public discard without leaking draw order', () => {
+  const state = createOnlineGameState(
+    'Marina',
+    DEFAULT_PLAYER_DECK_30,
+    'Lucas',
+    AI_DECK_NYMPHA_CONTROL_30,
+    deterministicRng()
+  );
+  // Intentionally reverse-ordered deck
+  state.players.player.deck = ['spell_006', 'ignis_001', 'relic_001', 'ignis_001'];
+  state.players.player.discard = ['spell_001'];
+  state.players.ai.discard = ['spell_004', 'nympha_001'];
+
+  const p1View = createPlayerView(state, 'player');
+  const keys = Object.keys(p1View.me.deckRemaining);
+  assert.deepEqual(keys, ['ignis_001', 'relic_001', 'spell_006']);
+  assert.equal(p1View.me.deckRemaining.ignis_001, 2);
+  assert.equal(p1View.me.deckRemaining.spell_006, 1);
+  assert.equal(
+    Object.values(p1View.me.deckRemaining).reduce((a, b) => a + b, 0),
+    p1View.me.deckCount
+  );
+  assert.deepEqual(p1View.me.discard, ['spell_001']);
+  assert.deepEqual(p1View.opponent.discard, ['spell_004', 'nympha_001']);
+  assert.equal('deckRemaining' in p1View.opponent, false);
+});
+
+test('Turn 1 energy symmetry gives both sides 2 energy on their first turn and emits buff event on cinder_fury kill', () => {
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  assert.equal(state.players.player.coreHp, 30);
+  assert.equal(state.players.ai.coreHp, 30);
+  assert.equal(state.players.player.energy, 2);
+  assert.equal(state.players.player.maxEnergy, 2);
+  assert.equal(state.players.ai.hand.length, 4);
+
+  // Ending Player 1's first turn grants AI 2/2 energy and 1 draw (5 cards)
+  const aiTurn = endTurn(state);
+  assert.equal(aiTurn.players.ai.energy, 2);
+  assert.equal(aiTurn.players.ai.maxEnergy, 2);
+  assert.equal(aiTurn.players.ai.hand.length, 5);
+
+  // Cinder Fury kill emits clean 'buff' event kind
+  state.players.player.board[0] = {
+    instanceId: 'p_fox',
+    cardId: 'ignis_006', // Raposa de Enxofre (5 ATK, cinder_fury)
+    slot: 0,
+    currentDef: 3,
+    maxDef: 3,
+    damageTaken: 0,
+    baseAttack: 5,
+    tempAttackBonus: 0,
+    tempDefBonus: 0,
+    permanentAttackBonus: 0,
+    permanentDefBonus: 0,
+    relics: [],
+    turnsOnBoard: 1,
+    hasAttackedThisTurn: false,
+    evolvedThisTurn: false,
+    shellUsedThisTurn: false,
+    evolutionHistory: ['ignis_005', 'ignis_006']
+  };
+  state.players.ai.board[0] = {
+    instanceId: 'a_target',
+    cardId: 'ignis_001', // 3 DEF
+    slot: 0,
+    currentDef: 3,
+    maxDef: 3,
+    damageTaken: 0,
+    baseAttack: 1,
+    tempAttackBonus: 0,
+    tempDefBonus: 0,
+    permanentAttackBonus: 0,
+    permanentDefBonus: 0,
+    relics: [],
+    turnsOnBoard: 1,
+    hasAttackedThisTurn: false,
+    evolvedThisTurn: false,
+    shellUsedThisTurn: false,
+    evolutionHistory: ['ignis_001']
+  };
+
+  const atk = resolveAttack(state, 'player', 0);
+  assert.equal(atk.ok, true);
+  assert.equal(atk.state.players.player.board[0]?.permanentAttackBonus, 1);
+  assert.equal(atk.state.log.some((ev) => ev.kind === 'buff'), true);
+});
+
+function makeTestCreature(cardId: string, slot: number, overrides: Partial<{
+  currentDef: number;
+  maxDef: number;
+  damageTaken: number;
+  baseAttack: number;
+  permanentAttackBonus: number;
+  tempAttackBonus: number;
+  shellUsedThisTurn: boolean;
+}> = {}) {
+  const def = CARD_MAP[cardId]!;
+  const maxDef = overrides.maxDef ?? (def.defense ?? 1);
+  const damageTaken = overrides.damageTaken ?? 0;
+  return {
+    instanceId: `test_${cardId}_${slot}`,
+    cardId,
+    slot,
+    currentDef: overrides.currentDef ?? Math.max(0, maxDef - damageTaken),
+    maxDef,
+    damageTaken,
+    baseAttack: overrides.baseAttack ?? (def.attack ?? 1),
+    tempAttackBonus: overrides.tempAttackBonus ?? 0,
+    tempDefBonus: 0,
+    permanentAttackBonus: overrides.permanentAttackBonus ?? 0,
+    permanentDefBonus: 0,
+    relics: [],
+    turnsOnBoard: 1,
+    hasAttackedThisTurn: false,
+    evolvedThisTurn: false,
+    shellUsedThisTurn: overrides.shellUsedThisTurn ?? false,
+    evolutionHistory: [cardId]
+  };
+}
+
+test('Ataque em sequência deals 100% to primary and 50% (min 1) to flanking enemies for Stage I/II with zero retaliation', () => {
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  // 3 ATK Stage I attacker vs three 4 DEF Fire enemies -> 3 primary, 1 (floor(3/2)) on each flank
+  state.players.player.board = [
+    makeTestCreature('ignis_005', 0, { maxDef: 3, currentDef: 3 }), // 3 ATK Fire Stage I
+    null,
+    null
+  ];
+  state.players.ai.board = [
+    makeTestCreature('ignis_001', 0, { maxDef: 4, currentDef: 4 }),
+    makeTestCreature('ignis_001', 1, { maxDef: 4, currentDef: 4 }),
+    makeTestCreature('ignis_001', 2, { maxDef: 4, currentDef: 4 })
+  ];
+  state.players.ai.coreHp = 30;
+
+  const res = resolveAttack(state, 'player', 0);
+  assert.equal(res.ok, true);
+  assert.equal(res.damageDealt, 3);
+  assert.equal(res.retaliation, 0);
+  // Attacker takes ZERO damage from defending creatures
+  assert.equal(res.state.players.player.board[0]?.currentDef, 3);
+  assert.equal(res.state.players.player.board[0]?.damageTaken, 0);
+  // Primary takes 3 (4 -> 1 DEF), flanks take 1 each (4 -> 3 DEF), Core untouched
+  assert.equal(res.state.players.ai.board[0]?.currentDef, 1);
+  assert.equal(res.state.players.ai.board[1]?.currentDef, 3);
+  assert.equal(res.state.players.ai.board[2]?.currentDef, 3);
+  assert.equal(res.state.players.ai.coreHp, 30);
+  assert.deepEqual(
+    res.chainHits.map((h) => ({ slot: h.targetSlot, amount: h.amount, killed: h.killed, mitigated: h.mitigated })),
+    [
+      { slot: 1, amount: 1, killed: false, mitigated: 0 },
+      { slot: 2, amount: 1, killed: false, mitigated: 0 }
+    ]
+  );
+  assert.equal(res.state.stats.playerDamageDealt, 5);
+
+  // Vice-versa: on AI's turn, AI attacker takes ZERO retaliation from player's defenders
+  const aiState = endTurn(res.state);
+  const aiRes = resolveAttack(aiState, 'ai', 0);
+  assert.equal(aiRes.ok, true);
+  assert.equal(aiRes.retaliation, 0);
+  assert.equal(aiRes.state.players.ai.board[0]?.damageTaken, 3);
+  assert.equal(aiRes.state.players.player.board[0]?.currentDef, 1);
+});
+
+test('Stage III deals 100% full sweep in sequence while Stage II respects obsidian_shell and cinder_fury cap', () => {
+  // Case 1: Stage III (ignis_009, 6 ATK Fire) deals 100% (6 dmg) to all 3 enemies + 1 solar_surge to Core
+  let s3 = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  s3.players.player.board = [makeTestCreature('ignis_009', 0), null, null];
+  s3.players.ai.board = [
+    makeTestCreature('ignis_001', 0, { maxDef: 7, currentDef: 7 }),
+    makeTestCreature('ignis_001', 1, { maxDef: 7, currentDef: 7 }),
+    makeTestCreature('ignis_001', 2, { maxDef: 7, currentDef: 7 })
+  ];
+  s3.players.ai.coreHp = 30;
+  const r3 = resolveAttack(s3, 'player', 0);
+  assert.equal(r3.damageDealt, 6);
+  assert.equal(r3.retaliation, 0);
+  assert.equal(r3.state.players.ai.board[0]?.currentDef, 1);
+  assert.equal(r3.state.players.ai.board[1]?.currentDef, 1);
+  assert.equal(r3.state.players.ai.board[2]?.currentDef, 1);
+  assert.equal(r3.state.players.ai.coreHp, 29); // solar_surge +1
+
+  // Case 2: Stage II (ignis_006, 5 ATK Fire, cinder_fury) deals floor(5/2)=2 to flanks, reduced to 1 by Casca
+  let s2 = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  s2.players.player.board = [makeTestCreature('ignis_006', 0), null, null];
+  s2.players.ai.board = [
+    makeTestCreature('ignis_001', 0), // 3 DEF -> 5 -> KO
+    makeTestCreature('ignis_007', 1, { shellUsedThisTurn: false }), // 4 DEF + Casca -> 2 - 1 = 1 dmg
+    makeTestCreature('ignis_001', 2)  // 3 DEF -> 2 dmg
+  ];
+  s2.players.ai.coreHp = 30;
+
+  const res = resolveAttack(s2, 'player', 0);
+  assert.equal(res.ok, true);
+  assert.equal(res.retaliation, 0);
+  assert.equal(res.state.players.ai.board[0], null);
+  assert.equal(res.state.players.ai.board[1]?.currentDef, 3);
+  assert.equal(res.state.players.ai.board[2]?.currentDef, 1);
+  assert.equal(res.state.players.ai.coreHp, 30);
+  assert.deepEqual(
+    res.chainHits.map((h) => ({ slot: h.targetSlot, amount: h.amount, killed: h.killed, mitigated: h.mitigated })),
+    [
+      { slot: 1, amount: 1, killed: false, mitigated: 1 },
+      { slot: 2, amount: 2, killed: false, mitigated: 0 }
+    ]
+  );
+  assert.equal(res.state.players.player.board[0]?.permanentAttackBonus, 1);
+  assert.equal(res.state.players.player.board[0]?.damageTaken, 0);
+});
+
+test('Ataque em sequência wraps cyclically from slot 2 -> 0 and stacks with solar_surge Core splash', () => {
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  // ignis_004 = Solarion (3 ATK, Stage II, solar_surge) in slot 2
+  state.players.player.board = [null, null, makeTestCreature('ignis_004', 2)];
+  state.players.ai.board = [
+    makeTestCreature('ignis_001', 0, { maxDef: 4, currentDef: 4 }), // slot 0 (wrapped from slot 2!)
+    null,
+    makeTestCreature('ignis_001', 2, { maxDef: 4, currentDef: 4 })  // slot 2 (primary target)
+  ];
+  state.players.ai.coreHp = 30;
+
+  const res = resolveAttack(state, 'player', 2);
+  assert.equal(res.damageDealt, 3);
+  assert.equal(res.retaliation, 0);
+  assert.deepEqual(
+    res.chainHits.map((h) => ({ slot: h.targetSlot, amount: h.amount, killed: h.killed })),
+    [{ slot: 0, amount: 1, killed: false }]
+  );
+  assert.equal(res.state.players.ai.board[0]?.currentDef, 3);
+  assert.equal(res.state.players.ai.board[2]?.currentDef, 1);
+  assert.equal(res.state.players.ai.coreHp, 29); // only solar_surge +1 splash
+  assert.equal(res.state.players.player.board[2]?.damageTaken, 0);
+});
+
+test('Audit regression: tempDefBonus expiration resolves 0-DEF deaths, solar_surge logs event, and direct_damage_2 logs Casca mitigation', () => {
+  // 1. Creature surviving only due to Muralha de Maré (+1 tempDefBonus) dies cleanly when temp buff expires at endTurn
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  state.players.player.board = [makeTestCreature('ignis_001', 0, { damageTaken: 3 }), null, null];
+  state.players.player.board[0]!.tempDefBonus = 1;
+  state.players.player.board[0]!.currentDef = getCreatureCurrentDef(state.players.player.board[0]!);
+  assert.equal(state.players.player.board[0]!.currentDef, 1);
+
+  const afterEnd = endTurn(state);
+  assert.equal(afterEnd.players.player.board[0], null, '0-DEF zombie must be destroyed when tempDefBonus expires');
+  assert.equal(afterEnd.players.player.discard.includes('ignis_001'), true);
+
+  // 2. Pulso Solar emits explicit Core damage event & caps overkill in playerDamageDealt
+  let sSolar = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  sSolar.players.player.board = [makeTestCreature('ignis_004', 0), null, null]; // 3 ATK Solarion
+  sSolar.players.ai.board = [makeTestCreature('ignis_001', 0, { damageTaken: 2 }), null, null]; // 1 DEF remaining
+  sSolar.stats.playerDamageDealt = 0;
+
+  const rSolar = resolveAttack(sSolar, 'player', 0);
+  assert.equal(rSolar.ok, true);
+  assert.equal(rSolar.state.players.ai.coreHp, 29);
+  assert.equal(rSolar.state.stats.playerDamageDealt, 2, '1 DEF absorbed + 1 Pulso Solar = 2');
+  assert.equal(
+    rSolar.state.log.some((ev) => ev.targetSlot === 'core' && ev.amount === 1 && ev.text.includes('Pulso Solar')),
+    true
+  );
+
+  // 3. Lança de Brasa logs actual mitigated damage (1) against obsidian_shell
+  let sSpell = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  sSpell.players.player.hand = ['spell_001'];
+  sSpell.players.player.energy = 3;
+  sSpell.players.ai.board = [makeTestCreature('ignis_007', 0, { shellUsedThisTurn: false }), null, null];
+  const rSpell = castSpell(sSpell, 'player', 0, 'ai', 0);
+  assert.equal(rSpell.ok, true);
+  assert.equal(rSpell.state.log[0].amount, 1);
+  assert.match(rSpell.state.log[0].text, /Casca -1/);
+});
+
+test('Stat sync regression: equipRelic and tide_shield_2 sync currentDef immediately, createPlayerView does not double-count, and endTurn resets temp bonuses cleanly', () => {
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  state.players.player.coreHp = 26;
+  state.players.player.board = [makeTestCreature('ignis_001', 0), null, null]; // base 3 DEF
+  state.players.player.hand = ['relic_005', 'spell_005']; // Amuleto de Pérola (+1 perm DEF) + Muralha de Maré (+1 temp DEF)
+  state.players.player.energy = 10;
+
+  const eq = equipRelic(state, 'player', 0, 0);
+  assert.equal(eq.ok, true);
+  assert.equal(eq.state.players.player.board[0]!.permanentDefBonus, 1);
+  assert.equal(eq.state.players.player.board[0]!.currentDef, 4);
+
+  const sp = castSpell(eq.state, 'player', 0, 'player', 0);
+  assert.equal(sp.ok, true);
+  const buffed = sp.state.players.player.board[0]!;
+  assert.equal(buffed.tempDefBonus, 1);
+  assert.equal(buffed.currentDef, 5);
+  assert.equal(getCreatureMaxDef(buffed), 5);
+
+  // Filtered view must report exact 5/5 (never double-adding permanentDefBonus + tempDefBonus)
+  const view = createPlayerView(sp.state, 'player');
+  assert.equal(view.me.board[0]!.currentDef, 5);
+  assert.equal(view.me.board[0]!.maxDef, 5);
+
+  // endTurn clears tempDefBonus cleanly AND emits slot for Amuleto de Pérola
+  const afterEnd = endTurn(sp.state);
+  const afterBoard = afterEnd.players.player.board[0]!;
+  assert.equal(afterBoard.tempDefBonus, 0);
+  assert.equal(afterBoard.currentDef, 4);
+  assert.equal(getCreatureMaxDef(afterBoard), 4);
+  assert.equal(afterEnd.players.player.coreHp, 29);
+  assert.equal(
+    afterEnd.log.some((ev) => ev.kind === 'heal' && ev.targetSlot === 'core' && ev.slot === 0 && ev.text.includes('Amuleto de Pérola')),
+    true
+  );
+});

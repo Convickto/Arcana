@@ -1,0 +1,166 @@
+import { useEffect } from 'react';
+import { HERO_ART } from '../data/cards';
+
+export type AppScreen = 'title' | 'arena' | 'analysis' | 'simulator' | 'encyclopedia' | 'deckbuilder';
+
+interface TitleScreenProps {
+  discoveredCount: number;
+  matchesWon: number;
+  playerLevel: number;
+  onOpenLobby: () => void;
+  onStartLocal: () => void;
+  onNavigate: (screen: AppScreen) => void;
+}
+
+export function TitleScreen({
+  discoveredCount,
+  matchesWon,
+  playerLevel,
+  onOpenLobby,
+  onStartLocal,
+  onNavigate
+}: TitleScreenProps) {
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        onStartLocal();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [onStartLocal]);
+
+  return (
+    <div className="relative min-h-[100dvh] w-full overflow-hidden bg-[#0B0E14] text-[#F3EFE6]">
+      {/* Full-bleed responsive key art: 9:16 vertical on mobile, 16:9 widescreen on sm+/desktop */}
+      <picture className="pointer-events-none absolute inset-0 h-full w-full">
+        <source media="(min-width: 640px)" srcSet={HERO_ART.titleBg} />
+        <img
+          src={HERO_ART.titleBgMobile}
+          alt="Soberano Ignis-Sol e Leviatã Nympha-Real se enfrentando sob o eclipse de ARCANA"
+          referrerPolicy="no-referrer"
+          className="h-full w-full object-cover object-top sm:object-right"
+        />
+      </picture>
+      {/* Balanced scrim: keeps Ignis-Sol & Nympha-Real luminous while ensuring crisp contrast for title and CTAs */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#090C12] via-[#090C12]/68 via-[42%] to-[#090C12]/10 sm:bg-gradient-to-r sm:from-[#090C12]/92 sm:via-[#090C12]/58 sm:via-[46%] sm:to-transparent" />
+
+      {/* Main Content — anchored toward bottom thumb zone on mobile, left calm third on desktop */}
+      <div className="relative z-10 flex min-h-[100dvh] flex-col justify-between px-6 pt-safe pb-safe py-8 sm:px-14 lg:px-20">
+        <div className="flex items-center justify-between gap-4 text-xs text-[#BEB7AA] sm:justify-end">
+          <span className="sm:hidden tabular-nums">Descobertas: {discoveredCount}/30</span>
+          <div className="flex items-center gap-3 tabular-nums">
+            <span className="font-mono text-[#F4D38B] font-semibold">Nv. {playerLevel}</span>
+            <span>Vitórias: {matchesWon}</span>
+          </div>
+        </div>
+
+        <div className="max-w-xl mt-auto sm:my-auto pb-4 sm:pb-0">
+          {/* Bespoke inline SVG crest & title emblem */}
+          <svg
+            viewBox="0 0 480 102"
+            className="w-full max-w-[330px] sm:max-w-[460px] h-auto overflow-visible drop-shadow-[0_2px_12px_rgba(0,0,0,0.85)]"
+            role="img"
+            aria-label="ARCANA"
+          >
+            <defs>
+              <linearGradient id="arcana-brass" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#F4E2B8" />
+                <stop offset="55%" stopColor="#D4A359" />
+                <stop offset="100%" stopColor="#8C6429" />
+              </linearGradient>
+            </defs>
+            <polygon points="28,12 46,38 28,64 10,38" fill="none" stroke="url(#arcana-brass)" strokeWidth="2.2" />
+            <polygon points="28,22 38,38 28,54 18,38" fill="#D4A359" fillOpacity="0.22" stroke="#F4E2B8" strokeWidth="1" />
+            <circle cx="28" cy="38" r="3.5" fill="#F4E2B8" />
+            <line x1="58" y1="38" x2="82" y2="38" stroke="#D4A359" strokeWidth="1" strokeOpacity="0.65" />
+            <text
+              x="92"
+              y="54"
+              fill="#F6F0E4"
+              fontFamily="Cinzel, Georgia, serif"
+              fontSize="48"
+              fontWeight="700"
+              letterSpacing="7"
+            >
+              ARCANA
+            </text>
+            <text
+              x="94"
+              y="82"
+              fill="#C7BCAA"
+              fontFamily="DM Sans, system-ui, sans-serif"
+              fontSize="13.5"
+              letterSpacing="3.4"
+            >
+              DESPERTE · EVOLUA · DOMINE
+            </text>
+          </svg>
+
+          <p className="mt-4 max-w-md text-[14px] sm:text-[15px] leading-relaxed text-[#D4CEC2]">
+            TCG estratégico 1v1 com duelos online ou contra o computador escalado ao seu nível, análise do GDD 0.1 e simulador.
+          </p>
+
+          {/* Thumb-zone primary CTAs (>= 48px height on mobile) */}
+          <div className="mt-6 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
+            <button
+              type="button"
+              data-testid="btn-open-lobby"
+              onClick={onOpenLobby}
+              className="min-h-[48px] rounded-xl sm:rounded-md bg-[#D4A359] px-7 py-3 text-sm font-semibold text-[#0B0E14] shadow-[0_8px_28px_rgba(212,163,89,0.28)] transition-transform active:scale-[0.98] hover:bg-[#E4B870] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5DCA8] whitespace-nowrap"
+            >
+              Duelo Online (1v1)
+            </button>
+            <button
+              type="button"
+              data-start="true"
+              onClick={onStartLocal}
+              className="min-h-[48px] rounded-xl sm:rounded-md border border-[#D4A359]/45 bg-[#141A26]/86 px-5 py-3 text-sm font-medium text-[#F4D9A0] transition-colors hover:border-[#D4A359] hover:bg-[#1B2333] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A359] whitespace-nowrap"
+            >
+              Vs Computador
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('analysis')}
+              className="min-h-[48px] rounded-xl sm:rounded-md border border-white/18 bg-[#141A26]/70 px-5 py-3 text-sm font-medium text-[#D8D1C3] transition-colors hover:border-white/40 hover:text-[#F6F0E4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A359] whitespace-nowrap"
+            >
+              Análise GDD 0.1
+            </button>
+          </div>
+
+          {/* Secondary mobile-friendly links (>= 44px touch height) */}
+          <div className="mt-6 grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-2 sm:gap-x-6 sm:gap-y-2 border-t border-white/12 pt-4 text-xs sm:text-sm text-[#CFC8BB]">
+            <button
+              type="button"
+              onClick={() => onNavigate('simulator')}
+              className="min-h-[44px] flex items-center justify-center sm:justify-start rounded-lg sm:rounded-none border border-white/10 sm:border-0 bg-white/[0.03] sm:bg-transparent px-2 sm:px-0 hover:text-[#F4D9A0] transition-colors whitespace-nowrap"
+            >
+              Simulador
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('encyclopedia')}
+              className="min-h-[44px] flex items-center justify-center sm:justify-start rounded-lg sm:rounded-none border border-white/10 sm:border-0 bg-white/[0.03] sm:bg-transparent px-2 sm:px-0 hover:text-[#F4D9A0] transition-colors whitespace-nowrap"
+            >
+              Cartas ({discoveredCount}/30)
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('deckbuilder')}
+              className="min-h-[44px] flex items-center justify-center sm:justify-start rounded-lg sm:rounded-none border border-white/10 sm:border-0 bg-white/[0.03] sm:bg-transparent px-2 sm:px-0 hover:text-[#F4D9A0] transition-colors whitespace-nowrap"
+            >
+              Deck Builder
+            </button>
+          </div>
+        </div>
+
+        {/* Bottom hint */}
+        <div className="text-center sm:text-left text-xs text-[#9C968A]">
+          <span className="sm:hidden">Toque para invocar, evoluir e atacar</span>
+          <span className="hidden sm:inline">Enter Iniciar · Esc Pausar · Clique para invocar, evoluir e atacar</span>
+        </div>
+      </div>
+    </div>
+  );
+}

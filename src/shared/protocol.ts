@@ -1,0 +1,223 @@
+import { CARD_MAP } from '../data/cards';
+
+export type BotDifficulty = 'iniciante' | 'intermediario' | 'avancado' | 'mestre';
+export type DifficultySetting = 'auto' | BotDifficulty;
+export type Seat = 'player' | 'ai';
+
+export interface BotDifficultyInfo {
+  id: BotDifficulty;
+  label: string;
+  levelRange: string;
+  description: string;
+}
+
+export const BOT_DIFFICULTY_LIST: BotDifficultyInfo[] = [
+  {
+    id: 'iniciante',
+    label: 'Iniciante',
+    levelRange: 'Nv. 1–2',
+    description: 'Jogadas simples e margem para aprender evoluções e vantagens elementais.'
+  },
+  {
+    id: 'intermediario',
+    label: 'Intermediário',
+    levelRange: 'Nv. 3–5',
+    description: 'Equilibrado: usa curva de energia, bloqueia ameaças e evolui quando seguro.'
+  },
+  {
+    id: 'avancado',
+    label: 'Avançado',
+    levelRange: 'Nv. 6–9',
+    description: 'Prioriza sinergias de talento, vantagens elementais e rotas evolutivas ideais.'
+  },
+  {
+    id: 'mestre',
+    label: 'Mestre',
+    levelRange: 'Nv. 10+',
+    description: 'Avalia múltiplas jogadas por turno buscando letal, trocas exatas e controle total.'
+  }
+];
+
+export const BOT_DIFFICULTY_MAP: Record<BotDifficulty, BotDifficultyInfo> = {
+  iniciante: BOT_DIFFICULTY_LIST[0],
+  intermediario: BOT_DIFFICULTY_LIST[1],
+  avancado: BOT_DIFFICULTY_LIST[2],
+  mestre: BOT_DIFFICULTY_LIST[3]
+};
+
+export function getLevelFromXp(xp: number): number {
+  return Math.max(1, Math.floor(Math.max(0, xp) / 150) + 1);
+}
+
+export function getDifficultyForLevel(level: number): BotDifficulty {
+  if (level <= 2) return 'iniciante';
+  if (level <= 5) return 'intermediario';
+  if (level <= 9) return 'avancado';
+  return 'mestre';
+}
+
+export function resolveEffectiveDifficulty(setting: DifficultySetting, playerLevel: number): BotDifficulty {
+  return setting === 'auto' ? getDifficultyForLevel(playerLevel) : setting;
+}
+
+export interface DeckValidationResult {
+  valid: boolean;
+  error?: string;
+}
+
+/**
+ * Shared deck legality validator (used both in client Deck Builder / Online Lobby
+ * and authoritatively inside Cloudflare MatchRoom Durable Object).
+ */
+export function validateDeck(deck: unknown, allowedSizes: number[] = [30, 36]): DeckValidationResult {
+  if (!Array.isArray(deck)) {
+    return { valid: false, error: 'Formato de grimório inválido.' };
+  }
+  if (!allowedSizes.includes(deck.length)) {
+    return {
+      valid: false,
+      error: `O grimório precisa ter exatamente ${allowedSizes.join(' ou ')} cartas.`
+    };
+  }
+  const counts: Record<string, number> = {};
+  let creatureCount = 0;
+
+  for (const rawId of deck) {
+    if (typeof rawId !== 'string' || !CARD_MAP[rawId]) {
+      return { valid: false, error: `Carta inválida no grimório: ${String(rawId)}.` };
+    }
+    const card = CARD_MAP[rawId];
+    if (card.category === 'creature' && card.stage !== 1) {
+      return { valid: false, error: `${card.name} é forma evoluída e não pode entrar no deck inicial.` };
+    }
+    counts[rawId] = (counts[rawId] ?? 0) + 1;
+    if (counts[rawId] > 3) {
+      return { valid: false, error: `${card.name} excede o limite de 3 cópias.` };
+    }
+    if (card.category === 'creature') {
+      creatureCount += 1;
+    }
+  }
+
+  if (creatureCount < 8) {
+    return { valid: false, error: 'O grimório precisa ter pelo menos 8 criaturas de Estágio I.' };
+  }
+
+  return { valid: true };
+}
+
+export interface FilteredBoardCreature {
+  instanceId: string;
+  cardId: string;
+  slot: number;
+  currentDef: number;
+  maxDef: number;
+  damageTaken: number;
+  baseAttack: number;
+  tempAttackBonus: number;
+  tempDefBonus: number;
+  permanentAttackBonus: number;
+  permanentDefBonus: number;
+  relics: string[];
+  turnsOnBoard: number;
+  hasAttackedThisTurn: boolean;
+  evolvedThisTurn: boolean;
+  shellUsedThisTurn: boolean;
+  evolutionHistory: string[];
+}
+
+export interface FilteredOwnPlayer {
+  id: Seat;
+  name: string;
+  coreHp: number;
+  maxCoreHp: number;
+  energy: number;
+  maxEnergy: number;
+  deckCount: number;
+  /** Unordered counts of cards remaining in own draw pile (never leaks draw order). */
+  deckRemaining: Record<string, number>;
+  hand: string[];
+  discardCount: number;
+  discard: string[];
+  board: (FilteredBoardCreature | null)[];
+}
+
+export interface FilteredOpponentPlayer {
+  id: Seat;
+  name: string;
+  coreHp: number;
+  maxCoreHp: number;
+  energy: number;
+  maxEnergy: number;
+  deckCount: number;
+  handCount: number;
+  discardCount: number;
+  discard: string[];
+  board: (FilteredBoardCreature | null)[];
+}
+
+export interface FilteredLogEvent {
+  id: number;
+  kind: 'summon' | 'evolve' | 'attack' | 'damage' | 'heal' | 'spell' | 'relic' | 'destroy' | 'draw' | 'buff' | 'phase' | 'win';
+  side: 'me' | 'opponent';
+  slot?: number;
+  targetSide?: 'me' | 'opponent';
+  targetSlot?: number | 'core';
+  amount?: number;
+  text: string;
+}
+
+/**
+ * Fog-of-War safe match snapshot sent by the authoritative server to each player.
+ * Neither player ever receives the opponent's hand card IDs or deck order.
+ */
+export interface FilteredGameView {
+  roomCode?: string;
+  turn: number;
+  phase: 'preparation' | 'summon' | 'evolution' | 'combat' | 'end';
+  status: 'playing' | 'victory' | 'defeat';
+  myTurn: boolean;
+  mySeat: Seat;
+  me: FilteredOwnPlayer;
+  opponent: FilteredOpponentPlayer;
+  log: FilteredLogEvent[];
+  turnDeadlineMs?: number;
+  opponentConnected: boolean;
+  myEvolutions: number;
+  endReason?: 'core_zero' | 'surrender' | 'disconnect_timeout';
+}
+
+export type ClientActionMessage =
+  | { type: 'SUMMON'; handIndex: number; slot: number }
+  | { type: 'EVOLVE'; slot: number; targetId: string }
+  | { type: 'CAST_SPELL'; handIndex: number; targetSlot?: number }
+  | { type: 'EQUIP_RELIC'; handIndex: number; slot: number }
+  | { type: 'ATTACK'; slot: number; targetSlot?: number }
+  | { type: 'ENTER_COMBAT' }
+  | { type: 'END_TURN' }
+  | { type: 'SURRENDER' }
+  | { type: 'PING' };
+
+export interface JoinRoomPayload {
+  type: 'JOIN_ROOM';
+  playerId: string;
+  nickname: string;
+  deck: string[];
+}
+
+export interface QueueJoinPayload {
+  type: 'JOIN_QUEUE';
+  playerId: string;
+  nickname: string;
+  deck: string[];
+  level: number;
+}
+
+export type ServerMessage =
+  | { type: 'QUEUED'; waitedMs: number; queueSize: number }
+  | { type: 'MATCH_FOUND'; roomCode: string; seat: Seat; opponentName: string }
+  | { type: 'WAITING_OPPONENT'; roomCode: string }
+  | { type: 'STATE'; view: FilteredGameView; newEvents: FilteredLogEvent[] }
+  | { type: 'OPPONENT_STATUS'; connected: boolean }
+  | { type: 'ERROR'; message: string }
+  | { type: 'PONG' };

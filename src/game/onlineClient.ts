@@ -1,0 +1,309 @@
+import type {
+  ClientActionMessage,
+  FilteredGameView,
+  FilteredLogEvent,
+  JoinRoomPayload,
+  QueueJoinPayload,
+  ServerMessage
+} from '../shared/protocol';
+
+export interface OnlineClientCallbacks {
+  onWaiting?: (roomCode: string) => void;
+  onState?: (view: FilteredGameView, newEvents: FilteredLogEvent[]) => void;
+  onOpponentStatus?: (connected: boolean) => void;
+  onError?: (message: string) => void;
+  onClose?: () => void;
+}
+
+export interface MatchmakingCallbacks {
+  onQueued?: (queueSize: number) => void;
+  onMatchFound: (roomCode: string, opponentName: string, client: OnlineMatchClient) => void;
+  onFallbackToLocal: (reason: 'timeout' | 'unavailable') => void;
+  onError?: (message: string) => void;
+}
+
+export interface JoinIdentity {
+  playerId: string;
+  nickname: string;
+  deck: string[];
+  level: number;
+}
+
+const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generatePrivateRoomCode(length = 6): string {
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    code += ROOM_ALPHABET[bytes[i] % ROOM_ALPHABET.length];
+  }
+  return code;
+}
+
+function buildWsUrl(path: string): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}${path}`;
+}
+
+export async function checkOnlineServerStatus(): Promise<{ online: boolean; queueSize: number }> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3000);
+    const res = await fetch('/api/status', { signal: controller.signal });
+    window.clearTimeout(timer);
+    if (!res.ok) return { online: false, queueSize: 0 };
+    const ct = res.headers.get('content-type') ?? '';
+    if (!ct.includes('application/json')) return { online: false, queueSize: 0 };
+    const data = (await res.json()) as { online?: boolean; queueSize?: number };
+    return { online: Boolean(data.online), queueSize: typeof data.queueSize === 'number' ? data.queueSize : 0 };
+  } catch {
+    return { online: false, queueSize: 0 };
+  }
+}
+
+/**
+ * Browser WebSocket client for an authoritative ARCANA MatchRoom Durable Object.
+ * Includes heartbeat pings and a single automatic reconnect attempt on drop.
+ */
+export class OnlineMatchClient {
+  private ws: WebSocket | null = null;
+  private heartbeatTimer: number | null = null;
+  private disposed = false;
+  private reconnectUsed = false;
+  private callbacks: OnlineClientCallbacks = {};
+  public readonly roomCode: string;
+  private readonly identity: JoinIdentity;
+
+  constructor(roomCode: string, identity: JoinIdentity) {
+    this.roomCode = roomCode.trim().toUpperCase();
+    this.identity = identity;
+  }
+
+  public setCallbacks(callbacks: OnlineClientCallbacks): void {
+    this.callbacks = callbacks;
+  }
+
+  public connect(): void {
+    if (this.disposed) return;
+    try {
+      const ws = new WebSocket(buildWsUrl(`/api/room/${this.roomCode}`));
+      this.ws = ws;
+
+      ws.addEventListener('open', () => {
+        if (this.disposed) {
+          ws.close();
+          return;
+        }
+        this.reconnectUsed = false;
+        const joinPayload: JoinRoomPayload = {
+          type: 'JOIN_ROOM',
+          playerId: this.identity.playerId,
+          nickname: this.identity.nickname,
+          deck: this.identity.deck
+        };
+        ws.send(JSON.stringify(joinPayload));
+        this.startHeartbeat();
+      });
+
+      ws.addEventListener('message', (ev) => {
+        if (typeof ev.data !== 'string') return;
+        let msg: ServerMessage;
+        try {
+          msg = JSON.parse(ev.data) as ServerMessage;
+        } catch {
+          return;
+        }
+        switch (msg.type) {
+          case 'WAITING_OPPONENT':
+            this.callbacks.onWaiting?.(msg.roomCode);
+            break;
+          case 'STATE':
+            this.callbacks.onState?.(msg.view, msg.newEvents);
+            break;
+          case 'OPPONENT_STATUS':
+            this.callbacks.onOpponentStatus?.(msg.connected);
+            break;
+          case 'ERROR':
+            this.callbacks.onError?.(msg.message);
+            break;
+          case 'PONG':
+            break;
+        }
+      });
+
+      ws.addEventListener('close', () => {
+        this.stopHeartbeat();
+        if (this.disposed) return;
+        if (!this.reconnectUsed) {
+          this.reconnectUsed = true;
+          window.setTimeout(() => this.connect(), 1200);
+          return;
+        }
+        this.callbacks.onClose?.();
+      });
+
+      ws.addEventListener('error', () => {
+        // Error is followed by close event where fallback/reconnect happens
+      });
+    } catch {
+      this.callbacks.onError?.('Não foi possível conectar ao servidor da partida.');
+      this.callbacks.onClose?.();
+    }
+  }
+
+  public send(action: ClientActionMessage): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(JSON.stringify(action));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = window.setInterval(() => {
+      this.send({ type: 'PING' });
+    }, 20_000);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.stopHeartbeat();
+    if (this.ws) {
+      try {
+        this.ws.close(1000, 'client_exit');
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+    }
+  }
+}
+
+/**
+ * Connects to the global Cloudflare Matchmaker DO and automatically falls back
+ * to the local leveled bot algorithm if no player joins within `timeoutMs`
+ * or if the online worker endpoint is unavailable.
+ */
+export function startMatchmaking(
+  identity: JoinIdentity,
+  callbacks: MatchmakingCallbacks,
+  timeoutMs = 12_000
+): () => void {
+  let cancelled = false;
+  let settled = false;
+  let ws: WebSocket | null = null;
+  let timeoutId: number | null = null;
+
+  const cleanup = () => {
+    if (timeoutId !== null) {
+      window.clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    if (ws) {
+      try {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'LEAVE_QUEUE' }));
+        }
+        ws.close(1000, 'queue_exit');
+      } catch {
+        // Ignore
+      }
+      ws = null;
+    }
+  };
+
+  timeoutId = window.setTimeout(() => {
+    if (cancelled || settled) return;
+    settled = true;
+    cleanup();
+    callbacks.onFallbackToLocal('timeout');
+  }, timeoutMs);
+
+  void (async () => {
+    const status = await checkOnlineServerStatus();
+    if (cancelled || settled) return;
+    if (!status.online) {
+      settled = true;
+      cleanup();
+      callbacks.onFallbackToLocal('unavailable');
+      return;
+    }
+
+    try {
+      ws = new WebSocket(buildWsUrl('/api/matchmaker'));
+    } catch {
+      settled = true;
+      cleanup();
+      callbacks.onFallbackToLocal('unavailable');
+      return;
+    }
+
+    ws.addEventListener('open', () => {
+      if (cancelled || settled || !ws) return;
+      const payload: QueueJoinPayload = {
+        type: 'JOIN_QUEUE',
+        playerId: identity.playerId,
+        nickname: identity.nickname,
+        deck: identity.deck,
+        level: identity.level
+      };
+      ws.send(JSON.stringify(payload));
+    });
+
+    ws.addEventListener('message', (ev) => {
+      if (cancelled || settled || typeof ev.data !== 'string') return;
+      let msg: ServerMessage;
+      try {
+        msg = JSON.parse(ev.data) as ServerMessage;
+      } catch {
+        return;
+      }
+      if (msg.type === 'QUEUED') {
+        callbacks.onQueued?.(msg.queueSize);
+      } else if (msg.type === 'MATCH_FOUND') {
+        settled = true;
+        cleanup();
+        const client = new OnlineMatchClient(msg.roomCode, identity);
+        callbacks.onMatchFound(msg.roomCode, msg.opponentName, client);
+      } else if (msg.type === 'ERROR') {
+        settled = true;
+        cleanup();
+        callbacks.onError?.(msg.message);
+      }
+    });
+
+    ws.addEventListener('error', () => {
+      if (cancelled || settled) return;
+      settled = true;
+      cleanup();
+      callbacks.onFallbackToLocal('unavailable');
+    });
+
+    ws.addEventListener('close', () => {
+      if (cancelled || settled) return;
+      settled = true;
+      cleanup();
+      callbacks.onFallbackToLocal('unavailable');
+    });
+  })();
+
+  return () => {
+    cancelled = true;
+    cleanup();
+  };
+}

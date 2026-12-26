@@ -1,0 +1,641 @@
+import {
+  castSpell,
+  createOnlineGameState,
+  createPlayerView,
+  endTurn,
+  enterCombatPhase,
+  equipRelic,
+  evolveCreature,
+  mapEventForSeat,
+  resolveAttack,
+  summonCreature,
+  type GameState,
+  type Side
+} from '../src/game/engine';
+import {
+  validateDeck,
+  type ClientActionMessage,
+  type JoinRoomPayload,
+  type QueueJoinPayload,
+  type ServerMessage
+} from '../src/shared/protocol';
+
+/**
+ * Minimal ambient Cloudflare Workers / Durable Objects types so the repository
+ * type-checks cleanly under `tsc --noEmit` without requiring `@cloudflare/workers-types`.
+ */
+interface CfWebSocket extends EventTarget {
+  accept(): void;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  readyState: number;
+}
+
+interface CfWebSocketPair {
+  0: CfWebSocket;
+  1: CfWebSocket;
+}
+
+interface CfDurableObjectStorage {
+  get<T>(key: string): Promise<T | undefined>;
+  put<T>(key: string, value: T): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  setAlarm(scheduledTime: number | Date): Promise<void>;
+  deleteAlarm(): Promise<void>;
+}
+
+interface CfDurableObjectState {
+  storage: CfDurableObjectStorage;
+}
+
+interface CfDurableObjectStub {
+  fetch(request: Request): Promise<Response>;
+}
+
+interface CfDurableObjectNamespace {
+  idFromName(name: string): CfDurableObjectId;
+  get(id: CfDurableObjectId): CfDurableObjectStub;
+}
+
+type CfDurableObjectId = object;
+
+interface CfFetcher {
+  fetch(request: Request): Promise<Response>;
+}
+
+export interface Env {
+  MATCHMAKER: CfDurableObjectNamespace;
+  MATCH_ROOM: CfDurableObjectNamespace;
+  ASSETS: CfFetcher;
+}
+
+declare const WebSocketPair: {
+  new (): CfWebSocketPair;
+};
+
+const TURN_DURATION_MS = 60_000;
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function makeRoomCode(length = 6): string {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
+  }
+  return out;
+}
+
+function safeSend(ws: CfWebSocket | undefined, msg: ServerMessage): void {
+  if (!ws) return;
+  try {
+    ws.send(JSON.stringify(msg));
+  } catch {
+    // Ignore closed/broken sockets
+  }
+}
+
+function upgradeWebSocket(): { client: CfWebSocket; server: CfWebSocket } {
+  const pair = new WebSocketPair();
+  const client = pair[0];
+  const server = pair[1];
+  server.accept();
+  return { client, server };
+}
+
+function wsUpgradeResponse(client: CfWebSocket): Response {
+  return new Response(null, {
+    status: 101,
+    webSocket: client
+  } as ResponseInit);
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'access-control-allow-origin': '*',
+      'access-control-allow-methods': 'GET,POST,OPTIONS',
+      'access-control-allow-headers': 'content-type'
+    }
+  });
+}
+
+function sanitizeNickname(raw: unknown, fallback = 'Desperto'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim().slice(0, 18);
+  return trimmed || fallback;
+}
+
+function extractRoomCode(pathname: string): string | null {
+  const match = pathname.match(/^\/api\/room\/([A-Za-z0-9]{4,8})$/);
+  return match ? match[1].toUpperCase() : null;
+}
+
+interface QueueEntry {
+  ws: CfWebSocket;
+  playerId: string;
+  nickname: string;
+  deck: string[];
+  level: number;
+  joinedAt: number;
+}
+
+/**
+ * Global Matchmaker Durable Object: pairs two waiting players into a private MatchRoom DO.
+ */
+export class Matchmaker {
+  private queue: QueueEntry[] = [];
+
+  constructor(_state: CfDurableObjectState, _env: Env) {}
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === '/status') {
+      return jsonResponse({ queueSize: this.queue.length });
+    }
+
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('WebSocket upgrade required', { status: 426 });
+    }
+
+    const { client, server } = upgradeWebSocket();
+
+    const removeSocket = () => {
+      this.queue = this.queue.filter((entry) => entry.ws !== server);
+    };
+
+    server.addEventListener('message', (event: Event) => {
+      const data = (event as MessageEvent).data;
+      if (typeof data !== 'string') return;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(data) as Record<string, unknown>;
+      } catch {
+        safeSend(server, { type: 'ERROR', message: 'Mensagem inválida.' });
+        return;
+      }
+
+      if (parsed.type === 'PING') {
+        safeSend(server, { type: 'PONG' });
+        return;
+      }
+
+      if (parsed.type === 'LEAVE_QUEUE') {
+        removeSocket();
+        return;
+      }
+
+      if (parsed.type === 'JOIN_QUEUE') {
+        const payload = parsed as unknown as QueueJoinPayload;
+        const playerId = typeof payload.playerId === 'string' && payload.playerId.length >= 6
+          ? payload.playerId
+          : '';
+        if (!playerId) {
+          safeSend(server, { type: 'ERROR', message: 'Identificador de jogador inválido.' });
+          return;
+        }
+        const validation = validateDeck(payload.deck);
+        if (!validation.valid) {
+          safeSend(server, { type: 'ERROR', message: validation.error ?? 'Grimório inválido.' });
+          return;
+        }
+
+        // Remove stale entries for the same playerId
+        this.queue = this.queue.filter((e) => e.playerId !== playerId && e.ws !== server);
+
+        const incoming: QueueEntry = {
+          ws: server,
+          playerId,
+          nickname: sanitizeNickname(payload.nickname, 'Desperto'),
+          deck: payload.deck,
+          level: typeof payload.level === 'number' ? Math.max(1, Math.floor(payload.level)) : 1,
+          joinedAt: Date.now()
+        };
+
+        // Find the closest-level waiting opponent if any
+        if (this.queue.length > 0) {
+          let bestIdx = 0;
+          let bestDiff = Math.abs(this.queue[0].level - incoming.level);
+          for (let i = 1; i < this.queue.length; i++) {
+            const diff = Math.abs(this.queue[i].level - incoming.level);
+            if (diff < bestDiff) {
+              bestDiff = diff;
+              bestIdx = i;
+            }
+          }
+          const opponent = this.queue.splice(bestIdx, 1)[0];
+          const roomCode = makeRoomCode(6);
+
+          safeSend(opponent.ws, {
+            type: 'MATCH_FOUND',
+            roomCode,
+            seat: 'player',
+            opponentName: incoming.nickname
+          });
+          safeSend(incoming.ws, {
+            type: 'MATCH_FOUND',
+            roomCode,
+            seat: 'ai',
+            opponentName: opponent.nickname
+          });
+          return;
+        }
+
+        this.queue.push(incoming);
+        safeSend(server, {
+          type: 'QUEUED',
+          waitedMs: 0,
+          queueSize: this.queue.length
+        });
+      }
+    });
+
+    server.addEventListener('close', removeSocket);
+    server.addEventListener('error', removeSocket);
+
+    return wsUpgradeResponse(client);
+  }
+}
+
+interface SeatRecord {
+  playerId: string;
+  nickname: string;
+  deck: string[];
+}
+
+interface StoredRoom {
+  roomCode: string;
+  game: GameState | null;
+  seats: {
+    player?: SeatRecord;
+    ai?: SeatRecord;
+  };
+  turnDeadlineMs?: number;
+  endReason?: 'core_zero' | 'surrender' | 'disconnect_timeout';
+}
+
+/**
+ * Authoritative 1v1 MatchRoom Durable Object.
+ * Validates decks, enforces turn ownership, strips hidden hand/deck data per player,
+ * and manages 60-second turn timers using Durable Object Alarms.
+ */
+export class MatchRoom {
+  private room: StoredRoom | null = null;
+  private sockets: Partial<Record<Side, CfWebSocket>> = {};
+  private socketSeat = new Map<CfWebSocket, Side>();
+
+  constructor(private readonly ctx: CfDurableObjectState, _env: Env) {}
+
+  private async ensureLoaded(roomCode: string): Promise<StoredRoom> {
+    if (this.room) return this.room;
+    const saved = await this.ctx.storage.get<StoredRoom>('room');
+    if (saved) {
+      this.room = saved;
+      return saved;
+    }
+    this.room = {
+      roomCode,
+      game: null,
+      seats: {}
+    };
+    await this.ctx.storage.put('room', this.room);
+    return this.room;
+  }
+
+  private async persist(): Promise<void> {
+    if (this.room) {
+      await this.ctx.storage.put('room', this.room);
+    }
+  }
+
+  private async scheduleTurnAlarm(room: StoredRoom): Promise<void> {
+    if (!room.game || room.game.status !== 'playing') {
+      room.turnDeadlineMs = undefined;
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const deadline = Date.now() + TURN_DURATION_MS;
+    room.turnDeadlineMs = deadline;
+    await this.ctx.storage.setAlarm(deadline);
+  }
+
+  private broadcastState(room: StoredRoom, previousMaxEventId: number): void {
+    if (!room.game) return;
+    const addedEvents = room.game.log
+      .filter((ev) => ev.id > previousMaxEventId)
+      .sort((a, b) => a.id - b.id);
+
+    for (const seat of ['player', 'ai'] as Side[]) {
+      const ws = this.sockets[seat];
+      if (!ws) continue;
+      const other: Side = seat === 'player' ? 'ai' : 'player';
+      const view = createPlayerView(room.game, seat, {
+        roomCode: room.roomCode,
+        turnDeadlineMs: room.turnDeadlineMs,
+        opponentConnected: Boolean(this.sockets[other]),
+        endReason: room.endReason
+      });
+      safeSend(ws, {
+        type: 'STATE',
+        view,
+        newEvents: addedEvents.map((ev) => mapEventForSeat(ev, seat))
+      });
+    }
+  }
+
+  private sendSingleState(room: StoredRoom, seat: Side): void {
+    if (!room.game) return;
+    const ws = this.sockets[seat];
+    if (!ws) return;
+    const other: Side = seat === 'player' ? 'ai' : 'player';
+    const view = createPlayerView(room.game, seat, {
+      roomCode: room.roomCode,
+      turnDeadlineMs: room.turnDeadlineMs,
+      opponentConnected: Boolean(this.sockets[other]),
+      endReason: room.endReason
+    });
+    safeSend(ws, { type: 'STATE', view, newEvents: [] });
+  }
+
+  async alarm(): Promise<void> {
+    const saved = await this.ctx.storage.get<StoredRoom>('room');
+    if (!saved || !saved.game || saved.game.status !== 'playing') return;
+    this.room = saved;
+    const prevMaxId = saved.game.nextEventId - 1;
+    saved.game = endTurn(saved.game);
+    await this.scheduleTurnAlarm(saved);
+    await this.persist();
+    this.broadcastState(saved, prevMaxId);
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const roomCode = extractRoomCode(url.pathname) ?? 'ROOM00';
+
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('WebSocket upgrade required', { status: 426 });
+    }
+
+    const room = await this.ensureLoaded(roomCode);
+    const { client, server } = upgradeWebSocket();
+
+    const handleDisconnect = () => {
+      const seat = this.socketSeat.get(server);
+      this.socketSeat.delete(server);
+      if (seat && this.sockets[seat] === server) {
+        delete this.sockets[seat];
+        const other: Side = seat === 'player' ? 'ai' : 'player';
+        safeSend(this.sockets[other], { type: 'OPPONENT_STATUS', connected: false });
+      }
+    };
+
+    server.addEventListener('message', (event: Event) => {
+      const data = (event as MessageEvent).data;
+      if (typeof data !== 'string') return;
+      void this.handleMessage(room, server, data);
+    });
+
+    server.addEventListener('close', handleDisconnect);
+    server.addEventListener('error', handleDisconnect);
+
+    return wsUpgradeResponse(client);
+  }
+
+  private async handleMessage(room: StoredRoom, ws: CfWebSocket, raw: string): Promise<void> {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      safeSend(ws, { type: 'ERROR', message: 'Pacote inválido.' });
+      return;
+    }
+
+    if (parsed.type === 'PING') {
+      safeSend(ws, { type: 'PONG' });
+      return;
+    }
+
+    if (parsed.type === 'JOIN_ROOM') {
+      const payload = parsed as unknown as JoinRoomPayload;
+      const playerId = typeof payload.playerId === 'string' && payload.playerId.length >= 6
+        ? payload.playerId
+        : '';
+      if (!playerId) {
+        safeSend(ws, { type: 'ERROR', message: 'ID de jogador inválido.' });
+        return;
+      }
+
+      const validation = validateDeck(payload.deck);
+      if (!validation.valid) {
+        safeSend(ws, { type: 'ERROR', message: validation.error ?? 'Grimório inválido.' });
+        return;
+      }
+
+      // Check reconnection or open seat assignment
+      let seat: Side | null = null;
+      if (room.seats.player?.playerId === playerId) seat = 'player';
+      else if (room.seats.ai?.playerId === playerId) seat = 'ai';
+      else if (!room.seats.player) seat = 'player';
+      else if (!room.seats.ai) seat = 'ai';
+
+      if (!seat) {
+        safeSend(ws, { type: 'ERROR', message: 'Esta sala já está cheia.' });
+        return;
+      }
+
+      room.seats[seat] = {
+        playerId,
+        nickname: sanitizeNickname(payload.nickname, seat === 'player' ? 'Desperto 1' : 'Desperto 2'),
+        deck: payload.deck
+      };
+      this.sockets[seat] = ws;
+      this.socketSeat.set(ws, seat);
+
+      const other: Side = seat === 'player' ? 'ai' : 'player';
+      safeSend(this.sockets[other], { type: 'OPPONENT_STATUS', connected: true });
+
+      if (room.seats.player && room.seats.ai && !room.game) {
+        room.game = createOnlineGameState(
+          room.seats.player.nickname,
+          room.seats.player.deck,
+          room.seats.ai.nickname,
+          room.seats.ai.deck
+        );
+        room.endReason = undefined;
+        await this.scheduleTurnAlarm(room);
+        await this.persist();
+        this.broadcastState(room, 0);
+        return;
+      }
+
+      await this.persist();
+      if (room.game) {
+        this.sendSingleState(room, seat);
+      } else {
+        safeSend(ws, { type: 'WAITING_OPPONENT', roomCode: room.roomCode });
+      }
+      return;
+    }
+
+    // All gameplay commands require a seated socket & active match
+    const seat = this.socketSeat.get(ws);
+    if (!seat || !room.game) {
+      safeSend(ws, { type: 'ERROR', message: 'Você não está em uma partida ativa.' });
+      return;
+    }
+
+    const action = parsed as unknown as ClientActionMessage;
+
+    if (action.type === 'SURRENDER') {
+      if (room.game.status !== 'playing') return;
+      const prevMaxId = room.game.nextEventId - 1;
+      const loser = room.game.players[seat];
+      loser.coreHp = 0;
+      room.game.status = seat === 'player' ? 'defeat' : 'victory';
+      room.endReason = 'surrender';
+      const winnerSide: Side = seat === 'player' ? 'ai' : 'player';
+      room.game.log = [
+        {
+          id: room.game.nextEventId++,
+          kind: 'win' as const,
+          side: winnerSide,
+          text: `${loser.name} se rendeu.`
+        },
+        ...room.game.log
+      ].slice(0, 60);
+      await this.scheduleTurnAlarm(room);
+      await this.persist();
+      this.broadcastState(room, prevMaxId);
+      return;
+    }
+
+    if (room.game.status !== 'playing') {
+      safeSend(ws, { type: 'ERROR', message: 'A partida já foi encerrada.' });
+      return;
+    }
+
+    if (room.game.activeSide !== seat) {
+      safeSend(ws, { type: 'ERROR', message: 'Aguarde o turno do oponente.' });
+      return;
+    }
+
+    const prevMaxId = room.game.nextEventId - 1;
+
+    switch (action.type) {
+      case 'SUMMON': {
+        const res = summonCreature(room.game, seat, action.handIndex, action.slot);
+        if (!res.ok) {
+          safeSend(ws, { type: 'ERROR', message: res.error ?? 'Invocação inválida.' });
+          return;
+        }
+        room.game = res.state;
+        break;
+      }
+      case 'EVOLVE': {
+        const res = evolveCreature(room.game, seat, action.slot, action.targetId);
+        if (!res.ok) {
+          safeSend(ws, { type: 'ERROR', message: res.error ?? 'Evolução inválida.' });
+          return;
+        }
+        room.game = res.state;
+        break;
+      }
+      case 'EQUIP_RELIC': {
+        const res = equipRelic(room.game, seat, action.handIndex, action.slot);
+        if (!res.ok) {
+          safeSend(ws, { type: 'ERROR', message: res.error ?? 'Relíquia inválida.' });
+          return;
+        }
+        room.game = res.state;
+        break;
+      }
+      case 'CAST_SPELL': {
+        const res = castSpell(room.game, seat, action.handIndex, undefined, action.targetSlot);
+        if (!res.ok) {
+          safeSend(ws, { type: 'ERROR', message: res.error ?? 'Magia inválida.' });
+          return;
+        }
+        room.game = res.state;
+        break;
+      }
+      case 'ATTACK': {
+        const res = resolveAttack(room.game, seat, action.slot, action.targetSlot);
+        if (!res.ok) {
+          safeSend(ws, { type: 'ERROR', message: res.error ?? 'Ataque inválido.' });
+          return;
+        }
+        room.game = res.state;
+        break;
+      }
+      case 'ENTER_COMBAT': {
+        room.game = enterCombatPhase(room.game);
+        break;
+      }
+      case 'END_TURN': {
+        room.game = endTurn(room.game);
+        await this.scheduleTurnAlarm(room);
+        break;
+      }
+      default: {
+        safeSend(ws, { type: 'ERROR', message: 'Ação desconhecida.' });
+        return;
+      }
+    }
+
+    if (room.game.status !== 'playing') {
+      room.endReason = 'core_zero';
+      await this.scheduleTurnAlarm(room);
+    }
+
+    await this.persist();
+    this.broadcastState(room, prevMaxId);
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'access-control-allow-origin': '*',
+          'access-control-allow-methods': 'GET,POST,OPTIONS',
+          'access-control-allow-headers': 'content-type'
+        }
+      });
+    }
+
+    if (url.pathname === '/api/status') {
+      try {
+        const mm = env.MATCHMAKER.get(env.MATCHMAKER.idFromName('global'));
+        const statusRes = await mm.fetch(new Request('https://internal/status'));
+        const statusData = (await statusRes.json()) as { queueSize?: number };
+        return jsonResponse({
+          ok: true,
+          online: true,
+          runtime: 'cloudflare-durable-objects',
+          queueSize: statusData.queueSize ?? 0
+        });
+      } catch {
+        return jsonResponse({ ok: true, online: true, runtime: 'cloudflare-durable-objects', queueSize: 0 });
+      }
+    }
+
+    if (url.pathname === '/api/matchmaker') {
+      const mm = env.MATCHMAKER.get(env.MATCHMAKER.idFromName('global'));
+      return mm.fetch(request);
+    }
+
+    const roomCode = extractRoomCode(url.pathname);
+    if (roomCode) {
+      const roomObj = env.MATCH_ROOM.get(env.MATCH_ROOM.idFromName(roomCode));
+      return roomObj.fetch(request);
+    }
+
+    return env.ASSETS.fetch(request);
+  }
+};

@@ -1,0 +1,1718 @@
+import { CARD_MAP, type CardDef, type RelicEffectId } from '../data/cards';
+import { getElementalModifier } from '../data/elements';
+import { computeSequentialHitRawDamage } from './combatPreview';
+import type {
+  BotDifficulty,
+  FilteredBoardCreature,
+  FilteredGameView,
+  FilteredLogEvent
+} from '../shared/protocol';
+
+export type Side = 'player' | 'ai';
+export type TurnPhase = 'preparation' | 'summon' | 'evolution' | 'combat' | 'end';
+
+export interface BoardCreature {
+  instanceId: string;
+  cardId: string;
+  slot: number; // 0, 1, 2
+  currentDef: number;
+  maxDef: number;
+  damageTaken: number;
+  baseAttack: number;
+  tempAttackBonus: number;
+  tempDefBonus: number;
+  permanentAttackBonus: number;
+  permanentDefBonus: number;
+  relics: string[]; // CardDef IDs
+  turnsOnBoard: number;
+  hasAttackedThisTurn: boolean;
+  evolvedThisTurn: boolean;
+  shellUsedThisTurn: boolean;
+  evolutionHistory: string[];
+}
+
+export interface PlayerState {
+  id: Side;
+  name: string;
+  coreHp: number;
+  maxCoreHp: number;
+  energy: number;
+  maxEnergy: number;
+  deck: string[];
+  hand: string[];
+  discard: string[];
+  board: (BoardCreature | null)[]; // length 3
+}
+
+export interface CombatEvent {
+  id: number;
+  kind: 'summon' | 'evolve' | 'attack' | 'damage' | 'heal' | 'spell' | 'relic' | 'destroy' | 'draw' | 'buff' | 'phase' | 'win';
+  side: Side;
+  slot?: number;
+  targetSide?: Side;
+  targetSlot?: number | 'core';
+  amount?: number;
+  text: string;
+}
+
+export interface GameState {
+  turn: number;
+  activeSide: Side;
+  phase: TurnPhase;
+  status: 'playing' | 'victory' | 'defeat';
+  players: Record<Side, PlayerState>;
+  log: CombatEvent[];
+  nextEventId: number;
+  nextInstanceId: number;
+  stats: {
+    playerEvolutions: number;
+    aiEvolutions: number;
+    playerDamageDealt: number;
+    playerCardsPlayed: number;
+    playerCreaturesDefeated: number;
+  };
+  discoveredInMatch: string[];
+}
+
+export const BOARD_SLOTS = 3;
+export const STARTING_CORE_HP = 30;
+export const MAX_ENERGY_CAP = 10;
+export const MAX_HAND_SIZE = 7;
+export const STARTING_HAND_SIZE = 4;
+
+export function shuffleWithRng<T>(items: T[], rng: () => number = Math.random): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function makeEvent(
+  state: GameState,
+  event: Omit<CombatEvent, 'id'>
+): CombatEvent {
+  const created: CombatEvent = { ...event, id: state.nextEventId++ };
+  state.log = [created, ...state.log].slice(0, 60);
+  return created;
+}
+
+function drawCard(state: GameState, side: Side, count: number = 1): void {
+  const p = state.players[side];
+  for (let i = 0; i < count; i++) {
+    if (p.deck.length === 0) {
+      // Fatigue rule: take 1 core damage when deck runs dry
+      p.coreHp = Math.max(0, p.coreHp - 1);
+      makeEvent(state, {
+        kind: 'damage',
+        side,
+        targetSide: side,
+        targetSlot: 'core',
+        amount: 1,
+        text: `${p.name} está sem cartas no grimório (-1 vida no Núcleo).`
+      });
+      checkVictory(state);
+      continue;
+    }
+    const cardId = p.deck.shift()!;
+    if (p.hand.length < MAX_HAND_SIZE) {
+      p.hand.push(cardId);
+      if (side === 'player' && !state.discoveredInMatch.includes(cardId)) {
+        state.discoveredInMatch.push(cardId);
+      }
+    } else {
+      p.discard.push(cardId);
+    }
+  }
+}
+
+export function createInitialGameState(
+  playerDeckIds: string[],
+  aiDeckIds: string[],
+  rng: () => number = Math.random
+): GameState {
+  const state: GameState = {
+    turn: 1,
+    activeSide: 'player',
+    phase: 'summon',
+    status: 'playing',
+    players: {
+      player: {
+        id: 'player',
+        name: 'Desperto',
+        coreHp: STARTING_CORE_HP,
+        maxCoreHp: STARTING_CORE_HP,
+        energy: 2, // Start at 2 energy so Turn 1 always offers meaningful choices (cost 1 or 2)
+        maxEnergy: 2,
+        deck: shuffleWithRng(playerDeckIds, rng),
+        hand: [],
+        discard: [],
+        board: [null, null, null]
+      },
+      ai: {
+        id: 'ai',
+        name: 'Guardião da Maré',
+        coreHp: STARTING_CORE_HP,
+        maxCoreHp: STARTING_CORE_HP,
+        energy: 1,
+        maxEnergy: 1,
+        deck: shuffleWithRng(aiDeckIds, rng),
+        hand: [],
+        discard: [],
+        board: [null, null, null]
+      }
+    },
+    log: [],
+    nextEventId: 1,
+    nextInstanceId: 1,
+    stats: {
+      playerEvolutions: 0,
+      aiEvolutions: 0,
+      playerDamageDealt: 0,
+      playerCardsPlayed: 0,
+      playerCreaturesDefeated: 0
+    },
+    discoveredInMatch: []
+  };
+
+  drawCard(state, 'player', STARTING_HAND_SIZE);
+  drawCard(state, 'ai', STARTING_HAND_SIZE);
+
+  // Guarantee at least 1 Stage I creature in player's opening hand (soft mulligan safety)
+  ensureOpeningCreature(state.players.player);
+  ensureOpeningCreature(state.players.ai);
+
+  makeEvent(state, {
+    kind: 'phase',
+    side: 'player',
+    text: 'Turno 1 — Fase de Invocação. Invoque criaturas nas posições livres.'
+  });
+
+  return state;
+}
+
+/**
+ * Creates an authoritative 1v1 online match state using validated player decks and display names.
+ */
+export function createOnlineGameState(
+  p1Name: string,
+  p1Deck: string[],
+  p2Name: string,
+  p2Deck: string[],
+  rng: () => number = Math.random
+): GameState {
+  const state = createInitialGameState(p1Deck, p2Deck, rng);
+  state.players.player.name = p1Name.trim().slice(0, 18) || 'Desperto 1';
+  state.players.ai.name = p2Name.trim().slice(0, 18) || 'Desperto 2';
+  return state;
+}
+
+/**
+ * Maps internal BoardCreature to a clean plain object for network snapshots.
+ */
+function toFilteredCreature(c: BoardCreature | null): FilteredBoardCreature | null {
+  if (!c) return null;
+  return {
+    instanceId: c.instanceId,
+    cardId: c.cardId,
+    slot: c.slot,
+    currentDef: getCreatureCurrentDef(c),
+    maxDef: getCreatureMaxDef(c),
+    damageTaken: c.damageTaken,
+    baseAttack: c.baseAttack,
+    tempAttackBonus: c.tempAttackBonus,
+    tempDefBonus: c.tempDefBonus,
+    permanentAttackBonus: c.permanentAttackBonus,
+    permanentDefBonus: c.permanentDefBonus,
+    relics: [...c.relics],
+    turnsOnBoard: c.turnsOnBoard,
+    hasAttackedThisTurn: c.hasAttackedThisTurn,
+    evolvedThisTurn: c.evolvedThisTurn,
+    shellUsedThisTurn: c.shellUsedThisTurn,
+    evolutionHistory: [...c.evolutionHistory]
+  };
+}
+
+export function mapEventForSeat(ev: CombatEvent, seat: Side): FilteredLogEvent {
+  return {
+    id: ev.id,
+    kind: ev.kind,
+    side: ev.side === seat ? 'me' : 'opponent',
+    slot: ev.slot,
+    targetSide: ev.targetSide ? (ev.targetSide === seat ? 'me' : 'opponent') : undefined,
+    targetSlot: ev.targetSlot,
+    amount: ev.amount,
+    text: ev.text
+  };
+}
+
+/**
+ * Counts remaining cards in a player's deck with deterministically sorted keys
+ * so the actual draw order is NEVER exposed.
+ */
+export function getRemainingDeckCounts(deck: string[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const id of deck) {
+    counts[id] = (counts[id] ?? 0) + 1;
+  }
+  const sorted: Record<string, number> = {};
+  for (const id of Object.keys(counts).sort()) {
+    sorted[id] = counts[id];
+  }
+  return sorted;
+}
+
+/**
+ * Builds a Fog-of-War safe snapshot from a single player's perspective.
+ * The opponent's hand card IDs and deck order are NEVER included.
+ */
+export function createPlayerView(
+  state: GameState,
+  seat: Side,
+  meta?: {
+    roomCode?: string;
+    turnDeadlineMs?: number;
+    opponentConnected?: boolean;
+    endReason?: 'core_zero' | 'surrender' | 'disconnect_timeout';
+  }
+): FilteredGameView {
+  const other: Side = seat === 'player' ? 'ai' : 'player';
+  const me = state.players[seat];
+  const opp = state.players[other];
+
+  let relativeStatus: FilteredGameView['status'] = 'playing';
+  if (state.status === 'victory') {
+    relativeStatus = seat === 'player' ? 'victory' : 'defeat';
+  } else if (state.status === 'defeat') {
+    relativeStatus = seat === 'ai' ? 'victory' : 'defeat';
+  }
+
+  return {
+    roomCode: meta?.roomCode,
+    turn: state.turn,
+    phase: state.phase,
+    status: relativeStatus,
+    myTurn: state.status === 'playing' && state.activeSide === seat,
+    mySeat: seat,
+    me: {
+      id: seat,
+      name: me.name,
+      coreHp: me.coreHp,
+      maxCoreHp: me.maxCoreHp,
+      energy: me.energy,
+      maxEnergy: me.maxEnergy,
+      deckCount: me.deck.length,
+      deckRemaining: getRemainingDeckCounts(me.deck),
+      hand: [...me.hand],
+      discardCount: me.discard.length,
+      discard: [...me.discard],
+      board: me.board.map(toFilteredCreature)
+    },
+    opponent: {
+      id: other,
+      name: opp.name,
+      coreHp: opp.coreHp,
+      maxCoreHp: opp.maxCoreHp,
+      energy: opp.energy,
+      maxEnergy: opp.maxEnergy,
+      deckCount: opp.deck.length,
+      handCount: opp.hand.length,
+      discardCount: opp.discard.length,
+      discard: [...opp.discard],
+      board: opp.board.map(toFilteredCreature)
+    },
+    log: state.log.map((ev) => mapEventForSeat(ev, seat)),
+    turnDeadlineMs: meta?.turnDeadlineMs,
+    opponentConnected: meta?.opponentConnected ?? true,
+    myEvolutions: seat === 'player' ? state.stats.playerEvolutions : state.stats.aiEvolutions,
+    endReason: meta?.endReason
+  };
+}
+
+function ensureOpeningCreature(p: PlayerState): void {
+  const hasCreature = p.hand.some((id) => CARD_MAP[id]?.category === 'creature');
+  if (hasCreature) return;
+  const idx = p.deck.findIndex((id) => CARD_MAP[id]?.category === 'creature');
+  if (idx >= 0 && p.hand.length > 0) {
+    const swappedOut = p.hand[0];
+    p.hand[0] = p.deck[idx];
+    p.deck[idx] = swappedOut;
+  }
+}
+
+export function cloneState(state: GameState): GameState {
+  return {
+    ...state,
+    players: {
+      player: {
+        ...state.players.player,
+        deck: [...state.players.player.deck],
+        hand: [...state.players.player.hand],
+        discard: [...state.players.player.discard],
+        board: state.players.player.board.map((c) => (c ? { ...c, relics: [...c.relics], evolutionHistory: [...c.evolutionHistory] } : null))
+      },
+      ai: {
+        ...state.players.ai,
+        deck: [...state.players.ai.deck],
+        hand: [...state.players.ai.hand],
+        discard: [...state.players.ai.discard],
+        board: state.players.ai.board.map((c) => (c ? { ...c, relics: [...c.relics], evolutionHistory: [...c.evolutionHistory] } : null))
+      }
+    },
+    log: [...state.log],
+    stats: { ...state.stats },
+    discoveredInMatch: [...state.discoveredInMatch]
+  };
+}
+
+export function getCreatureAttack(c: BoardCreature): number {
+  return Math.max(0, c.baseAttack + c.permanentAttackBonus + c.tempAttackBonus);
+}
+
+export function getCreatureMaxDef(c: BoardCreature): number {
+  return Math.max(1, c.maxDef + c.permanentDefBonus + c.tempDefBonus);
+}
+
+export function getCreatureCurrentDef(c: BoardCreature): number {
+  return Math.max(0, getCreatureMaxDef(c) - c.damageTaken);
+}
+
+export function canEvolveCreature(state: GameState, side: Side, slot: number): {
+  allowed: boolean;
+  reason?: string;
+  options: CardDef[];
+} {
+  if (state.status !== 'playing' || state.activeSide !== side) {
+    return { allowed: false, reason: 'Não é o seu turno.', options: [] };
+  }
+  if (state.phase === 'combat' || state.phase === 'end') {
+    return { allowed: false, reason: 'Evoluções ocorrem antes do combate.', options: [] };
+  }
+  const creature = state.players[side].board[slot];
+  if (!creature) {
+    return { allowed: false, reason: 'Posição vazia.', options: [] };
+  }
+  const def = CARD_MAP[creature.cardId];
+  const evolutionIds = def?.evolutions ?? [];
+  if (evolutionIds.length === 0) {
+    return { allowed: false, reason: 'Forma final alcançada.', options: [] };
+  }
+  if (creature.turnsOnBoard < 1) {
+    return { allowed: false, reason: 'Precisa estar em campo desde o início do turno.', options: [] };
+  }
+  if (creature.evolvedThisTurn) {
+    return { allowed: false, reason: 'Já evoluiu neste turno.', options: [] };
+  }
+  const options = evolutionIds.map((id) => CARD_MAP[id]).filter(Boolean);
+  return { allowed: true, options };
+}
+
+export function checkVictory(state: GameState): void {
+  if (state.status !== 'playing') return;
+  if (state.players.ai.coreHp <= 0) {
+    state.players.ai.coreHp = 0;
+    state.status = 'victory';
+    makeEvent(state, {
+      kind: 'win',
+      side: 'player',
+      text: 'Vitória! O Núcleo adversário foi destruído.'
+    });
+  } else if (state.players.player.coreHp <= 0) {
+    state.players.player.coreHp = 0;
+    state.status = 'defeat';
+    makeEvent(state, {
+      kind: 'win',
+      side: 'ai',
+      text: 'Derrota. Seu Núcleo chegou a zero.'
+    });
+  }
+}
+
+export function summonCreature(
+  inputState: GameState,
+  side: Side,
+  handIndex: number,
+  slot: number
+): { state: GameState; ok: boolean; error?: string } {
+  const state = cloneState(inputState);
+  if (state.status !== 'playing' || state.activeSide !== side) {
+    return { state, ok: false, error: 'Aguarde seu turno.' };
+  }
+  if (state.phase === 'combat' || state.phase === 'end') {
+    return { state, ok: false, error: 'Invocações ocorrem antes do combate.' };
+  }
+  if (slot < 0 || slot >= BOARD_SLOTS) {
+    return { state, ok: false, error: 'Posição inválida.' };
+  }
+  const player = state.players[side];
+  if (player.board[slot] !== null) {
+    return { state, ok: false, error: 'Esta posição já está ocupada.' };
+  }
+  const cardId = player.hand[handIndex];
+  const card = cardId ? CARD_MAP[cardId] : undefined;
+  if (!card || card.category !== 'creature') {
+    return { state, ok: false, error: 'Selecione uma criatura.' };
+  }
+  if (player.energy < card.cost) {
+    return { state, ok: false, error: 'Energia insuficiente.' };
+  }
+
+  player.energy -= card.cost;
+  player.hand.splice(handIndex, 1);
+
+  const creature: BoardCreature = {
+    instanceId: `c_${state.nextInstanceId++}`,
+    cardId: card.id,
+    slot,
+    currentDef: card.defense ?? 1,
+    maxDef: card.defense ?? 1,
+    damageTaken: 0,
+    baseAttack: card.attack ?? 1,
+    tempAttackBonus: 0,
+    tempDefBonus: 0,
+    permanentAttackBonus: 0,
+    permanentDefBonus: 0,
+    relics: [],
+    turnsOnBoard: 0,
+    hasAttackedThisTurn: false,
+    evolvedThisTurn: false,
+    shellUsedThisTurn: false,
+    evolutionHistory: [card.id]
+  };
+  player.board[slot] = creature;
+  if (side === 'player') {
+    state.stats.playerCardsPlayed += 1;
+    if (!state.discoveredInMatch.includes(card.id)) state.discoveredInMatch.push(card.id);
+  }
+  state.phase = 'summon';
+
+  makeEvent(state, {
+    kind: 'summon',
+    side,
+    slot,
+    text: `${player.name} invocou ${card.name} na posição ${slot + 1}.`
+  });
+
+  return { state, ok: true };
+}
+
+export function evolveCreature(
+  inputState: GameState,
+  side: Side,
+  slot: number,
+  targetCardId: string
+): { state: GameState; ok: boolean; error?: string } {
+  const state = cloneState(inputState);
+  const check = canEvolveCreature(state, side, slot);
+  if (!check.allowed) {
+    return { state, ok: false, error: check.reason };
+  }
+  const target = check.options.find((o) => o.id === targetCardId);
+  if (!target) {
+    return { state, ok: false, error: 'Caminho evolutivo inválido.' };
+  }
+  const player = state.players[side];
+  if (player.energy < target.cost) {
+    return { state, ok: false, error: `Energia insuficiente (custa ${target.cost}).` };
+  }
+
+  const creature = player.board[slot]!;
+  const previousName = CARD_MAP[creature.cardId]?.name ?? creature.cardId;
+
+  player.energy -= target.cost;
+  // Preserve absolute damage taken, relics, temp buffs, permanent relic bonuses, and board position!
+  creature.cardId = target.id;
+  creature.baseAttack = target.attack ?? creature.baseAttack;
+  creature.maxDef = target.defense ?? creature.maxDef;
+  creature.currentDef = Math.max(1, getCreatureCurrentDef(creature));
+  creature.evolvedThisTurn = true;
+  creature.evolutionHistory.push(target.id);
+  state.phase = 'evolution';
+
+  if (side === 'player') {
+    state.stats.playerEvolutions += 1;
+    if (!state.discoveredInMatch.includes(target.id)) {
+      state.discoveredInMatch.push(target.id);
+    }
+  } else {
+    state.stats.aiEvolutions += 1;
+  }
+
+  makeEvent(state, {
+    kind: 'evolve',
+    side,
+    slot,
+    text: `${previousName} evoluiu para ${target.name} (dano preservado: ${creature.damageTaken}).`
+  });
+
+  // Trigger evolution-entry talents
+  if (target.talent === 'spirit_link') {
+    drawCard(state, side, 1);
+    makeEvent(state, {
+      kind: 'draw',
+      side,
+      slot,
+      text: `Elo Espiritual: ${player.name} comprou 1 carta.`
+    });
+  } else if (target.talent === 'mist_veil') {
+    player.coreHp = Math.min(player.maxCoreHp, player.coreHp + 2);
+    makeEvent(state, {
+      kind: 'heal',
+      side,
+      targetSide: side,
+      targetSlot: 'core',
+      amount: 2,
+      text: `Véu de Névoa: ${player.name} recuperou 2 de vida do Núcleo.`
+    });
+  }
+
+  return { state, ok: true };
+}
+
+export function equipRelic(
+  inputState: GameState,
+  side: Side,
+  handIndex: number,
+  slot: number
+): { state: GameState; ok: boolean; error?: string } {
+  const state = cloneState(inputState);
+  if (state.status !== 'playing' || state.activeSide !== side) {
+    return { state, ok: false, error: 'Aguarde seu turno.' };
+  }
+  if (state.phase === 'combat' || state.phase === 'end') {
+    return { state, ok: false, error: 'Relíquias são equipadas antes do combate.' };
+  }
+  const player = state.players[side];
+  const cardId = player.hand[handIndex];
+  const card = cardId ? CARD_MAP[cardId] : undefined;
+  if (!card || card.category !== 'relic') {
+    return { state, ok: false, error: 'Selecione uma relíquia.' };
+  }
+  const target = player.board[slot];
+  if (!target) {
+    return { state, ok: false, error: 'Escolha uma criatura aliada.' };
+  }
+  if (player.energy < card.cost) {
+    return { state, ok: false, error: 'Energia insuficiente.' };
+  }
+
+  player.energy -= card.cost;
+  player.hand.splice(handIndex, 1);
+  target.relics.push(card.id);
+  applyRelicEffect(target, card.relicEffect);
+  target.currentDef = getCreatureCurrentDef(target);
+  if (side === 'player') {
+    state.stats.playerCardsPlayed += 1;
+    if (!state.discoveredInMatch.includes(card.id)) state.discoveredInMatch.push(card.id);
+  }
+
+  makeEvent(state, {
+    kind: 'relic',
+    side,
+    slot,
+    text: `${card.name} equipada em ${CARD_MAP[target.cardId]?.name}.`
+  });
+
+  return { state, ok: true };
+}
+
+function applyRelicEffect(creature: BoardCreature, effect?: RelicEffectId): void {
+  switch (effect) {
+    case 'atk_plus_1':
+      creature.permanentAttackBonus += 1;
+      break;
+    case 'ember_blade':
+      creature.permanentAttackBonus += 2;
+      break;
+    case 'def_plus_2':
+      creature.permanentDefBonus += 2;
+      creature.damageTaken = Math.max(0, creature.damageTaken - 1);
+      break;
+    case 'basalt_aegis':
+      creature.permanentDefBonus += 2;
+      creature.damageTaken = Math.max(0, creature.damageTaken - 2);
+      break;
+    case 'pearl_amulet':
+      creature.permanentDefBonus += 1;
+      break;
+    case 'tidal_lens':
+      creature.permanentAttackBonus += 1;
+      creature.permanentDefBonus += 1;
+      break;
+  }
+}
+
+export function castSpell(
+  inputState: GameState,
+  side: Side,
+  handIndex: number,
+  targetSide?: Side,
+  targetSlot?: number
+): { state: GameState; ok: boolean; error?: string } {
+  const state = cloneState(inputState);
+  if (state.status !== 'playing' || state.activeSide !== side) {
+    return { state, ok: false, error: 'Aguarde seu turno.' };
+  }
+  if (state.phase === 'combat' || state.phase === 'end') {
+    return { state, ok: false, error: 'Magias são conjuradas antes do combate.' };
+  }
+  const player = state.players[side];
+  const enemySide: Side = side === 'player' ? 'ai' : 'player';
+  const enemy = state.players[enemySide];
+  const cardId = player.hand[handIndex];
+  const card = cardId ? CARD_MAP[cardId] : undefined;
+  if (!card || card.category !== 'spell') {
+    return { state, ok: false, error: 'Selecione uma magia.' };
+  }
+  if (player.energy < card.cost) {
+    return { state, ok: false, error: 'Energia insuficiente.' };
+  }
+
+  switch (card.spellEffect) {
+    case 'direct_damage_2': {
+      player.energy -= card.cost;
+      player.hand.splice(handIndex, 1);
+      player.discard.push(card.id);
+      const tSlot = targetSlot !== undefined ? targetSlot : enemy.board.findIndex((c) => c !== null);
+      if (tSlot >= 0 && enemy.board[tSlot]) {
+        const dealt = applyDamageToCreature(state, enemySide, tSlot, 2);
+        const mitigatedNote = dealt < 2 ? ' (Casca -1)' : '';
+        makeEvent(state, {
+          kind: 'spell',
+          side,
+          targetSide: enemySide,
+          targetSlot: tSlot,
+          amount: dealt,
+          text: `${card.name} causou ${dealt} de dano em ${CARD_MAP[enemy.board[tSlot]?.cardId ?? '']?.name ?? 'criatura'}${mitigatedNote}.`
+        });
+        resolveDeaths(state, enemySide);
+      } else {
+        enemy.coreHp = Math.max(0, enemy.coreHp - 2);
+        if (side === 'player') state.stats.playerDamageDealt += 2;
+        makeEvent(state, {
+          kind: 'spell',
+          side,
+          targetSide: enemySide,
+          targetSlot: 'core',
+          amount: 2,
+          text: `${card.name} atingiu o Núcleo adversário (-2 HP).`
+        });
+        checkVictory(state);
+      }
+      break;
+    }
+    case 'aoe_ember_1': {
+      player.energy -= card.cost;
+      player.hand.splice(handIndex, 1);
+      player.discard.push(card.id);
+      for (let i = 0; i < BOARD_SLOTS; i++) {
+        if (enemy.board[i]) {
+          applyDamageToCreature(state, enemySide, i, 1);
+        }
+      }
+      makeEvent(state, {
+        kind: 'spell',
+        side,
+        targetSide: enemySide,
+        amount: 1,
+        text: `${card.name} atingiu todas as criaturas inimigas (-1 DEF).`
+      });
+      resolveDeaths(state, enemySide);
+      break;
+    }
+    case 'buff_attack_2': {
+      const slot = targetSlot ?? player.board.findIndex((c) => c !== null);
+      if (slot < 0 || !player.board[slot]) {
+        return { state, ok: false, error: 'Precisa de uma criatura aliada em campo.' };
+      }
+      player.energy -= card.cost;
+      player.hand.splice(handIndex, 1);
+      player.discard.push(card.id);
+      player.board[slot]!.tempAttackBonus += 2;
+      makeEvent(state, {
+        kind: 'spell',
+        side,
+        targetSide: side,
+        targetSlot: slot,
+        amount: 2,
+        text: `${card.name}: +2 ATQ neste turno para ${CARD_MAP[player.board[slot]!.cardId]?.name}.`
+      });
+      break;
+    }
+    case 'heal_creature_3': {
+      const slot = targetSlot ?? player.board.findIndex((c) => c !== null && c.damageTaken > 0);
+      if (slot < 0 || !player.board[slot]) {
+        return { state, ok: false, error: 'Escolha uma criatura aliada.' };
+      }
+      player.energy -= card.cost;
+      player.hand.splice(handIndex, 1);
+      player.discard.push(card.id);
+      const creature = player.board[slot]!;
+      const healed = Math.min(3, creature.damageTaken);
+      creature.damageTaken -= healed;
+      creature.currentDef = getCreatureCurrentDef(creature);
+      makeEvent(state, {
+        kind: 'heal',
+        side,
+        targetSide: side,
+        targetSlot: slot,
+        amount: healed,
+        text: `${card.name} restaurou ${healed} de DEF em ${CARD_MAP[creature.cardId]?.name}.`
+      });
+      break;
+    }
+    case 'tide_shield_2': {
+      player.energy -= card.cost;
+      player.hand.splice(handIndex, 1);
+      player.discard.push(card.id);
+      player.coreHp = Math.min(player.maxCoreHp, player.coreHp + 2);
+      const slot = targetSlot !== undefined && player.board[targetSlot] ? targetSlot : player.board.findIndex((c) => c !== null);
+      if (slot >= 0 && player.board[slot]) {
+        player.board[slot]!.tempDefBonus += 1;
+        player.board[slot]!.currentDef = getCreatureCurrentDef(player.board[slot]!);
+      }
+      makeEvent(state, {
+        kind: 'heal',
+        side,
+        slot: slot >= 0 ? slot : undefined,
+        targetSide: side,
+        targetSlot: 'core',
+        amount: 2,
+        text: `${card.name}: +2 Vida ao Núcleo e +1 DEF temporária${slot >= 0 ? ` em ${CARD_MAP[player.board[slot]!.cardId]?.name}` : ''}.`
+      });
+      break;
+    }
+    case 'cleanse_and_draw': {
+      player.energy -= card.cost;
+      player.hand.splice(handIndex, 1);
+      player.discard.push(card.id);
+      drawCard(state, side, 2);
+      makeEvent(state, {
+        kind: 'draw',
+        side,
+        text: `${card.name}: ${player.name} comprou 2 cartas.`
+      });
+      break;
+    }
+    default:
+      return { state, ok: false, error: 'Efeito de magia não encontrado.' };
+  }
+
+  if (side === 'player') {
+    state.stats.playerCardsPlayed += 1;
+    if (!state.discoveredInMatch.includes(card.id)) state.discoveredInMatch.push(card.id);
+  }
+  return { state, ok: true };
+}
+
+function applyDamageToCreature(state: GameState, side: Side, slot: number, rawAmount: number): number {
+  const creature = state.players[side].board[slot];
+  if (!creature || rawAmount <= 0) return 0;
+  const def = CARD_MAP[creature.cardId];
+  let amount = rawAmount;
+  if (def?.talent === 'obsidian_shell' && !creature.shellUsedThisTurn) {
+    amount = Math.max(0, amount - 1);
+    creature.shellUsedThisTurn = true;
+  }
+  creature.damageTaken += amount;
+  creature.currentDef = getCreatureCurrentDef(creature);
+  return amount;
+}
+
+function resolveDeaths(state: GameState, side: Side): number {
+  const player = state.players[side];
+  let killed = 0;
+  for (let i = 0; i < BOARD_SLOTS; i++) {
+    const c = player.board[i];
+    if (c && getCreatureCurrentDef(c) <= 0) {
+      player.discard.push(c.cardId, ...c.relics);
+      const name = CARD_MAP[c.cardId]?.name ?? c.cardId;
+      player.board[i] = null;
+      killed += 1;
+      if (side === 'ai') state.stats.playerCreaturesDefeated += 1;
+      makeEvent(state, {
+        kind: 'destroy',
+        side,
+        slot: i,
+        text: `${name} foi derrotada.`
+      });
+    }
+  }
+  return killed;
+}
+
+export function enterCombatPhase(inputState: GameState): GameState {
+  const state = cloneState(inputState);
+  if (state.status !== 'playing') return state;
+  if (state.phase === 'combat') return state;
+  state.phase = 'combat';
+  makeEvent(state, {
+    kind: 'phase',
+    side: state.activeSide,
+    text: `Fase de Combate — escolha suas criaturas para atacar.`
+  });
+  return state;
+}
+
+export interface ChainHit {
+  targetSlot: number | 'core';
+  targetName?: string;
+  amount: number;
+  killed: boolean;
+  mitigated: number;
+}
+
+export function resolveAttack(
+  inputState: GameState,
+  side: Side,
+  attackerSlot: number,
+  explicitTargetSlot?: number
+): { state: GameState; ok: boolean; error?: string; damageDealt: number; retaliation: number; mod: number; chainHits: ChainHit[] } {
+  const state = cloneState(inputState);
+  if (state.status !== 'playing' || state.activeSide !== side) {
+    return { state, ok: false, error: 'Aguarde seu turno.', damageDealt: 0, retaliation: 0, mod: 0, chainHits: [] };
+  }
+  const attacker = state.players[side].board[attackerSlot];
+  if (!attacker) {
+    return { state, ok: false, error: 'Posição vazia.', damageDealt: 0, retaliation: 0, mod: 0, chainHits: [] };
+  }
+  if (attacker.hasAttackedThisTurn) {
+    return { state, ok: false, error: 'Esta criatura já atacou neste turno.', damageDealt: 0, retaliation: 0, mod: 0, chainHits: [] };
+  }
+
+  state.phase = 'combat';
+  attacker.hasAttackedThisTurn = true;
+  const attackerDef = CARD_MAP[attacker.cardId]!;
+  const enemySide: Side = side === 'player' ? 'ai' : 'player';
+  const enemy = state.players[enemySide];
+  const targetSlot = explicitTargetSlot ?? attackerSlot;
+  const defender = enemy.board[targetSlot];
+
+  let damageDealt = 0;
+  let retaliation = 0;
+  let mod = 0;
+  const chainHits: ChainHit[] = [];
+
+  if (!defender) {
+    // Direct attack to Core when lane is open
+    let dmg = getCreatureAttack(attacker);
+    if (attackerDef.talent === 'blazing_tempo') dmg += 1;
+    if (attackerDef.talent === 'solar_surge') dmg += 1;
+    dmg = Math.max(1, dmg);
+    enemy.coreHp = Math.max(0, enemy.coreHp - dmg);
+    damageDealt = dmg;
+    if (side === 'player') state.stats.playerDamageDealt += dmg;
+
+    makeEvent(state, {
+      kind: 'attack',
+      side,
+      slot: attackerSlot,
+      targetSide: enemySide,
+      targetSlot: 'core',
+      amount: dmg,
+      text: `${attackerDef.name} atacou o Núcleo diretamente (${dmg} dano).`
+    });
+    checkVictory(state);
+  } else {
+    const defenderDef = CARD_MAP[defender.cardId]!;
+    mod = getElementalModifier(attackerDef.element, defenderDef.element);
+    let rawAtk = getCreatureAttack(attacker) + mod;
+    if (attackerDef.talent === 'ember_instinct' && defender.damageTaken > 0) rawAtk += 1;
+    if (attackerDef.talent === 'abyssal_strike' && defender.damageTaken === 0) rawAtk += 1;
+    rawAtk = Math.max(1, rawAtk);
+
+    // No retaliation: attacker never takes damage from defenders on its own turn
+    retaliation = 0;
+    const defenderHpBefore = getCreatureCurrentDef(defender);
+    damageDealt = applyDamageToCreature(state, enemySide, targetSlot, rawAtk);
+    if (side === 'player') {
+      state.stats.playerDamageDealt += Math.min(damageDealt, defenderHpBefore);
+    }
+
+    const modText = mod > 0 ? ' (+1 vant.)' : mod < 0 ? ' (-1 resist.)' : '';
+    makeEvent(state, {
+      kind: 'attack',
+      side,
+      slot: attackerSlot,
+      targetSide: enemySide,
+      targetSlot,
+      amount: damageDealt,
+      text: `${attackerDef.name} → ${defenderDef.name}: ${damageDealt} dano${modText}.`
+    });
+
+    // Solar Surge splash to Core (emitted as event for match log & online choreography)
+    if (attackerDef.talent === 'solar_surge') {
+      enemy.coreHp = Math.max(0, enemy.coreHp - 1);
+      if (side === 'player') state.stats.playerDamageDealt += 1;
+      makeEvent(state, {
+        kind: 'damage',
+        side,
+        targetSide: enemySide,
+        targetSlot: 'core',
+        amount: 1,
+        text: `Pulso Solar: ${attackerDef.name} causou 1 de dano extra ao Núcleo.`
+      });
+    }
+
+    // Ataque em sequência: Stage I/II deal 50% (min 1) to flanking enemies; Stage III deals 100% full sweep
+    for (let offset = 1; offset < BOARD_SLOTS; offset++) {
+      const nextSlot = (targetSlot + offset) % BOARD_SLOTS;
+      const nextEnemy = enemy.board[nextSlot];
+      if (!nextEnemy) continue;
+      const nextDef = CARD_MAP[nextEnemy.cardId];
+      const nextName = nextDef?.name ?? 'Alvo';
+      const nextMod = nextDef ? getElementalModifier(attackerDef.element, nextDef.element) : 0;
+      let nextRawAtk = getCreatureAttack(attacker) + nextMod;
+      if (attackerDef.talent === 'ember_instinct' && nextEnemy.damageTaken > 0) nextRawAtk += 1;
+      if (attackerDef.talent === 'abyssal_strike' && nextEnemy.damageTaken === 0) nextRawAtk += 1;
+      nextRawAtk = computeSequentialHitRawDamage(attackerDef.stage, Math.max(1, nextRawAtk));
+
+      const nextHpBefore = getCreatureCurrentDef(nextEnemy);
+      const dealt = applyDamageToCreature(state, enemySide, nextSlot, nextRawAtk);
+      const mitigated = nextRawAtk - dealt;
+      const killedNext = dealt >= nextHpBefore;
+      const absorbed = Math.min(dealt, nextHpBefore);
+      if (side === 'player') state.stats.playerDamageDealt += absorbed;
+      chainHits.push({
+        targetSlot: nextSlot,
+        targetName: nextName,
+        amount: absorbed,
+        killed: killedNext,
+        mitigated
+      });
+      const nextModText = nextMod > 0 ? ' (+1 vant.)' : nextMod < 0 ? ' (-1 resist.)' : '';
+      const shieldNote = mitigated > 0 ? ' (Casca -1)' : '';
+      makeEvent(state, {
+        kind: 'damage',
+        side,
+        targetSide: enemySide,
+        targetSlot: nextSlot,
+        amount: absorbed,
+        text: `Ataque em sequência: ${attackerDef.name} atingiu ${nextName} (${absorbed} dano${nextModText}${shieldNote}).`
+      });
+    }
+
+    const killed = resolveDeaths(state, enemySide);
+    if (killed > 0 && attackerDef.talent === 'cinder_fury' && state.players[side].board[attackerSlot]) {
+      state.players[side].board[attackerSlot]!.permanentAttackBonus += 1;
+      makeEvent(state, {
+        kind: 'buff',
+        side,
+        slot: attackerSlot,
+        text: `Fúria Crescente: ${attackerDef.name} ganhou +1 ATQ permanente.`
+      });
+    }
+    checkVictory(state);
+  }
+
+  return { state, ok: true, damageDealt, retaliation, mod, chainHits };
+}
+
+export function endTurn(inputState: GameState): GameState {
+  const state = cloneState(inputState);
+  if (state.status !== 'playing') return state;
+
+  const endingSide = state.activeSide;
+  const endingPlayer = state.players[endingSide];
+
+  // End-of-turn relics & clear temporary bonuses
+  for (let i = 0; i < BOARD_SLOTS; i++) {
+    const c = endingPlayer.board[i];
+    if (!c) continue;
+    const hasPearl = c.relics.some((rid) => CARD_MAP[rid]?.relicEffect === 'pearl_amulet');
+    if (hasPearl && endingPlayer.coreHp < endingPlayer.maxCoreHp) {
+      endingPlayer.coreHp = Math.min(endingPlayer.maxCoreHp, endingPlayer.coreHp + 1);
+      makeEvent(state, {
+        kind: 'heal',
+        side: endingSide,
+        slot: i,
+        targetSide: endingSide,
+        targetSlot: 'core',
+        amount: 1,
+        text: `Amuleto de Pérola (${CARD_MAP[c.cardId]?.name ?? 'Criatura'}): +1 Vida no Núcleo.`
+      });
+    }
+    c.tempAttackBonus = 0;
+    c.tempDefBonus = 0;
+    c.currentDef = getCreatureCurrentDef(c);
+  }
+  resolveDeaths(state, endingSide);
+
+  // Switch active side & increment turn when returning to player
+  const nextSide: Side = endingSide === 'player' ? 'ai' : 'player';
+  state.activeSide = nextSide;
+  if (nextSide === 'player') {
+    state.turn += 1;
+  }
+
+  // Preparation Phase for next side
+  const nextPlayer = state.players[nextSide];
+  nextPlayer.maxEnergy = Math.min(MAX_ENERGY_CAP, nextPlayer.maxEnergy + 1);
+  nextPlayer.energy = nextPlayer.maxEnergy;
+
+  for (let i = 0; i < BOARD_SLOTS; i++) {
+    const c = nextPlayer.board[i];
+    if (!c) continue;
+    c.turnsOnBoard += 1;
+    c.hasAttackedThisTurn = false;
+    c.evolvedThisTurn = false;
+    c.shellUsedThisTurn = false;
+    const def = CARD_MAP[c.cardId];
+    if (def?.talent === 'tide_recovery' && c.damageTaken > 0) {
+      c.damageTaken = Math.max(0, c.damageTaken - 1);
+      c.currentDef = getCreatureCurrentDef(c);
+      makeEvent(state, {
+        kind: 'heal',
+        side: nextSide,
+        slot: i,
+        targetSide: nextSide,
+        targetSlot: i,
+        amount: 1,
+        text: `Maré Serena (${def.name}): recuperou +1 de DEF.`
+      });
+    }
+  }
+
+  drawCard(state, nextSide, 1);
+  state.phase = 'summon';
+  makeEvent(state, {
+    kind: 'phase',
+    side: nextSide,
+    text: `Turno ${state.turn} — ${nextPlayer.name} (${nextPlayer.energy}/${nextPlayer.maxEnergy} Energia).`
+  });
+
+  return state;
+}
+
+function estimateAttackDamage(attacker: BoardCreature, defender: BoardCreature | null): number {
+  const atkDef = CARD_MAP[attacker.cardId];
+  if (!atkDef) return getCreatureAttack(attacker);
+  if (!defender) {
+    let dmg = getCreatureAttack(attacker);
+    if (atkDef.talent === 'blazing_tempo') dmg += 1;
+    if (atkDef.talent === 'solar_surge') dmg += 1;
+    return Math.max(1, dmg);
+  }
+  const defDef = CARD_MAP[defender.cardId];
+  if (!defDef) return getCreatureAttack(attacker);
+  const mod = getElementalModifier(atkDef.element, defDef.element);
+  let dmg = getCreatureAttack(attacker) + mod;
+  if (atkDef.talent === 'ember_instinct' && defender.damageTaken > 0) dmg += 1;
+  if (atkDef.talent === 'abyssal_strike' && defender.damageTaken === 0) dmg += 1;
+  dmg = Math.max(1, dmg);
+  if (defDef.talent === 'obsidian_shell' && !defender.shellUsedThisTurn) {
+    dmg = Math.max(0, dmg - 1);
+  }
+  return dmg;
+}
+
+
+function scoreEvolutionChoice(
+  option: CardDef,
+  ai: PlayerState,
+  player: PlayerState,
+  slot: number
+): number {
+  let score = (option.attack ?? 0) * 2.2 + (option.defense ?? 0) * 1.6;
+  const opposing = player.board[slot];
+
+  if (opposing) {
+    const oppDef = CARD_MAP[opposing.cardId];
+    if (oppDef) {
+      const mod = getElementalModifier(option.element, oppDef.element);
+      score += mod * 2.5;
+      if (option.talent === 'ember_instinct' && opposing.damageTaken > 0) score += 2.2;
+      if (option.talent === 'abyssal_strike' && opposing.damageTaken === 0) score += 2.0;
+    }
+  } else {
+    if (option.talent === 'solar_surge' || option.talent === 'blazing_tempo') score += 3.0;
+  }
+
+  if (ai.coreHp <= 12) {
+    score += (option.defense ?? 0) * 1.4;
+    if (option.talent === 'mist_veil' || option.talent === 'tide_recovery' || option.talent === 'obsidian_shell') {
+      score += 4.0;
+    }
+  }
+  if (player.coreHp <= 10) {
+    score += (option.attack ?? 0) * 1.6;
+    if (option.talent === 'solar_surge' || option.talent === 'blazing_tempo') score += 3.5;
+  }
+  if (ai.hand.length <= 3 && option.talent === 'spirit_link') {
+    score += 4.0;
+  }
+  if (option.talent === 'cinder_fury') score += 1.4;
+  return score;
+}
+
+function computeInicianteAction(state: GameState): AiActionStep {
+  const ai = state.players.ai;
+  const player = state.players.player;
+
+  if (state.phase !== 'combat') {
+    // Beginner summons the first/cheapest affordable creature into the first empty slot
+    const emptySlots = [0, 1, 2].filter((s) => ai.board[s] === null);
+    if (emptySlots.length > 0) {
+      const creatureIndices = ai.hand
+        .map((id, idx) => ({ card: CARD_MAP[id], idx }))
+        .filter((x) => x.card?.category === 'creature' && x.card.cost <= ai.energy)
+        .sort((a, b) => a.card.cost - b.card.cost);
+      if (creatureIndices.length > 0) {
+        return { type: 'summon', handIndex: creatureIndices[0].idx, slot: emptySlots[0] };
+      }
+    }
+
+    // Forgiving evolution: only evolves when holding at least 1 extra energy
+    for (let slot = 0; slot < BOARD_SLOTS; slot++) {
+      const check = canEvolveCreature(state, 'ai', slot);
+      if (!check.allowed) continue;
+      const affordable = check.options.filter((o) => o.cost + 1 <= ai.energy);
+      if (affordable.length > 0) {
+        return { type: 'evolve', slot, targetId: affordable[0].id };
+      }
+    }
+
+    // Simple healing spell if wounded
+    for (let i = 0; i < ai.hand.length; i++) {
+      const c = CARD_MAP[ai.hand[i]];
+      if (!c || c.category !== 'spell' || c.cost > ai.energy) continue;
+      if (c.spellEffect === 'heal_creature_3') {
+        const wounded = ai.board.findIndex((b) => b !== null && b.damageTaken >= 2);
+        if (wounded >= 0) return { type: 'spell', handIndex: i, targetSlot: wounded };
+      }
+      if (c.spellEffect === 'tide_shield_2' && ai.coreHp <= 12) {
+        return { type: 'spell', handIndex: i };
+      }
+    }
+  }
+
+  // Only attacks open lanes or killing strikes (no retaliation on attacker's turn)
+  for (let slot = 0; slot < BOARD_SLOTS; slot++) {
+    const c = ai.board[slot];
+    if (!c || c.hasAttackedThisTurn) continue;
+    const enemy = player.board[slot];
+    if (!enemy) return { type: 'attack', slot, targetSlot: slot };
+    const dmg = estimateAttackDamage(c, enemy);
+    if (dmg >= getCreatureCurrentDef(enemy)) {
+      return { type: 'attack', slot, targetSlot: slot };
+    }
+  }
+  return { type: 'end' };
+}
+
+function computeIntermediarioAction(state: GameState): AiActionStep {
+  const ai = state.players.ai;
+  const player = state.players.player;
+
+  if (state.phase !== 'combat') {
+    for (let slot = 0; slot < BOARD_SLOTS; slot++) {
+      const check = canEvolveCreature(state, 'ai', slot);
+      if (!check.allowed) continue;
+      const affordable = check.options.filter((o) => o.cost <= ai.energy);
+      if (affordable.length === 0) continue;
+      const pick =
+        ai.coreHp <= 10
+          ? [...affordable].sort((a, b) => (b.defense ?? 0) - (a.defense ?? 0))[0]
+          : [...affordable].sort((a, b) => ((b.attack ?? 0) + (b.defense ?? 0)) - ((a.attack ?? 0) + (a.defense ?? 0)))[0];
+      return { type: 'evolve', slot, targetId: pick.id };
+    }
+
+    const emptySlots = [0, 1, 2].filter((s) => ai.board[s] === null);
+    if (emptySlots.length > 0) {
+      const creatureIndices = ai.hand
+        .map((id, idx) => ({ card: CARD_MAP[id], idx }))
+        .filter((x) => x.card?.category === 'creature' && x.card.cost <= ai.energy)
+        .sort((a, b) => b.card.cost - a.card.cost);
+      if (creatureIndices.length > 0) {
+        const threatSlot = emptySlots.find((s) => player.board[s] !== null);
+        return {
+          type: 'summon',
+          handIndex: creatureIndices[0].idx,
+          slot: threatSlot ?? emptySlots[0]
+        };
+      }
+    }
+
+    const occupiedSlots = [0, 1, 2].filter((s) => ai.board[s] !== null);
+    if (occupiedSlots.length > 0) {
+      const relicIdx = ai.hand.findIndex((id) => {
+        const c = CARD_MAP[id];
+        return c?.category === 'relic' && c.cost <= ai.energy;
+      });
+      if (relicIdx >= 0) {
+        const strongestSlot = occupiedSlots.sort(
+          (a, b) => getCreatureAttack(ai.board[b]!) - getCreatureAttack(ai.board[a]!)
+        )[0];
+        return { type: 'relic', handIndex: relicIdx, slot: strongestSlot };
+      }
+    }
+
+    for (let i = 0; i < ai.hand.length; i++) {
+      const c = CARD_MAP[ai.hand[i]];
+      if (!c || c.category !== 'spell' || c.cost > ai.energy) continue;
+      if (c.spellEffect === 'direct_damage_2') {
+        const target = player.board.findIndex((b) => b !== null);
+        return { type: 'spell', handIndex: i, targetSlot: target >= 0 ? target : undefined };
+      }
+      if (c.spellEffect === 'aoe_ember_1' && player.board.filter(Boolean).length >= 2) {
+        return { type: 'spell', handIndex: i };
+      }
+      if (c.spellEffect === 'heal_creature_3') {
+        const wounded = ai.board.findIndex((b) => b !== null && b.damageTaken >= 2);
+        if (wounded >= 0) return { type: 'spell', handIndex: i, targetSlot: wounded };
+      }
+      if (c.spellEffect === 'tide_shield_2' && ai.coreHp < ai.maxCoreHp) {
+        return { type: 'spell', handIndex: i };
+      }
+      if (c.spellEffect === 'cleanse_and_draw' && ai.hand.length <= 4) {
+        return { type: 'spell', handIndex: i };
+      }
+      if (c.spellEffect === 'buff_attack_2' && occupiedSlots.length > 0) {
+        return { type: 'spell', handIndex: i, targetSlot: occupiedSlots[0] };
+      }
+    }
+  }
+
+  for (let slot = 0; slot < BOARD_SLOTS; slot++) {
+    const c = ai.board[slot];
+    if (!c || c.hasAttackedThisTurn) continue;
+    if (!player.board[slot]) {
+      return { type: 'attack', slot, targetSlot: slot };
+    }
+    return { type: 'attack', slot, targetSlot: slot };
+  }
+
+  return { type: 'end' };
+}
+
+function findImmediateLethalAction(state: GameState): AiActionStep | null {
+  const ai = state.players.ai;
+  const player = state.players.player;
+  const openReadySlots = [0, 1, 2].filter(
+    (s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn && player.board[s] === null
+  );
+
+  let boardCoreDmg = 0;
+  for (const s of openReadySlots) {
+    boardCoreDmg += estimateAttackDamage(ai.board[s]!, null);
+  }
+  // Solar surge splash even on blocked lanes
+  for (let s = 0; s < BOARD_SLOTS; s++) {
+    const c = ai.board[s];
+    if (c && !c.hasAttackedThisTurn && player.board[s] !== null && CARD_MAP[c.cardId]?.talent === 'solar_surge') {
+      boardCoreDmg += 1;
+    }
+  }
+
+  if (boardCoreDmg >= player.coreHp) {
+    if (openReadySlots.length > 0) {
+      return { type: 'attack', slot: openReadySlots[0], targetSlot: openReadySlots[0] };
+    }
+    const splashSlot = [0, 1, 2].find(
+      (s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn && CARD_MAP[ai.board[s]!.cardId]?.talent === 'solar_surge'
+    );
+    if (splashSlot !== undefined) {
+      return { type: 'attack', slot: splashSlot, targetSlot: splashSlot };
+    }
+  }
+
+  if (state.phase !== 'combat') {
+    // Check buff_attack_2 + open lane lethal
+    if (openReadySlots.length > 0 && boardCoreDmg + 2 >= player.coreHp) {
+      const buffIdx = ai.hand.findIndex((id) => {
+        const c = CARD_MAP[id];
+        return c?.category === 'spell' && c.spellEffect === 'buff_attack_2' && c.cost <= ai.energy;
+      });
+      if (buffIdx >= 0) {
+        return { type: 'spell', handIndex: buffIdx, targetSlot: openReadySlots[0] };
+      }
+    }
+    // Check direct_damage_2 to core if opponent board is empty
+    const noEnemyBoard = player.board.every((b) => b === null);
+    if (noEnemyBoard && boardCoreDmg + 2 >= player.coreHp) {
+      const burnIdx = ai.hand.findIndex((id) => {
+        const c = CARD_MAP[id];
+        return c?.category === 'spell' && c.spellEffect === 'direct_damage_2' && c.cost <= ai.energy;
+      });
+      if (burnIdx >= 0) {
+        return { type: 'spell', handIndex: burnIdx };
+      }
+    }
+    // Check direct_damage_2 to clear a lethal blocker
+    const burnIdx = ai.hand.findIndex((id) => {
+      const c = CARD_MAP[id];
+      return c?.category === 'spell' && c.spellEffect === 'direct_damage_2' && c.cost <= ai.energy;
+    });
+    if (burnIdx >= 0) {
+      for (let s = 0; s < BOARD_SLOTS; s++) {
+        const ally = ai.board[s];
+        const enemy = player.board[s];
+        if (!ally || ally.hasAttackedThisTurn || !enemy) continue;
+        if (getCreatureCurrentDef(enemy) <= 2 && boardCoreDmg + estimateAttackDamage(ally, null) >= player.coreHp) {
+          return { type: 'spell', handIndex: burnIdx, targetSlot: s };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function computeAvancadoAction(state: GameState): AiActionStep {
+  const ai = state.players.ai;
+  const player = state.players.player;
+
+  const lethal = findImmediateLethalAction(state);
+  if (lethal) return lethal;
+
+  if (state.phase !== 'combat') {
+    // 1. Cast AoE ember first when it hits >= 2 targets or enables ember_instinct/lethal kills
+    const aoeIdx = ai.hand.findIndex((id) => {
+      const c = CARD_MAP[id];
+      return c?.category === 'spell' && c.spellEffect === 'aoe_ember_1' && c.cost <= ai.energy;
+    });
+    if (aoeIdx >= 0) {
+      const enemies = player.board.filter((b): b is BoardCreature => b !== null);
+      const hasInstinct = ai.board.some((b) => b && CARD_MAP[b.cardId]?.talent === 'ember_instinct');
+      const killsAny = enemies.some((e) => getCreatureCurrentDef(e) === 1);
+      if (enemies.length >= 2 || killsAny || (hasInstinct && enemies.some((e) => e.damageTaken === 0))) {
+        return { type: 'spell', handIndex: aoeIdx };
+      }
+    }
+
+    // 2. Branching evolution scored by HP, matchup, hand size & talent synergies
+    let bestEvo: { slot: number; targetId: string; score: number } | null = null;
+    for (let slot = 0; slot < BOARD_SLOTS; slot++) {
+      const check = canEvolveCreature(state, 'ai', slot);
+      if (!check.allowed) continue;
+      for (const opt of check.options) {
+        if (opt.cost > ai.energy) continue;
+        const score = scoreEvolutionChoice(opt, ai, player, slot);
+        if (!bestEvo || score > bestEvo.score) {
+          bestEvo = { slot, targetId: opt.id, score };
+        }
+      }
+    }
+    if (bestEvo) {
+      return { type: 'evolve', slot: bestEvo.slot, targetId: bestEvo.targetId };
+    }
+
+    // 3. Draw when hand is running dry before committing everything
+    if (ai.hand.length <= 2) {
+      const drawIdx = ai.hand.findIndex((id) => {
+        const c = CARD_MAP[id];
+        return c?.category === 'spell' && c.spellEffect === 'cleanse_and_draw' && c.cost <= ai.energy;
+      });
+      if (drawIdx >= 0) return { type: 'spell', handIndex: drawIdx };
+    }
+
+    // 4. Smart creature placement: match elemental advantage or block highest threat
+    const emptySlots = [0, 1, 2].filter((s) => ai.board[s] === null);
+    if (emptySlots.length > 0) {
+      const creatures = ai.hand
+        .map((id, idx) => ({ card: CARD_MAP[id], idx }))
+        .filter((x) => x.card?.category === 'creature' && x.card.cost <= ai.energy)
+        .sort((a, b) => (b.card.cost - a.card.cost) || ((b.card.defense ?? 0) - (a.card.defense ?? 0)));
+      if (creatures.length > 0) {
+        const pick = creatures[0];
+        let bestSlot = emptySlots[0];
+        let bestSlotScore = -999;
+        for (const s of emptySlots) {
+          const opp = player.board[s];
+          let sScore = 0;
+          if (opp) {
+            const oppDef = CARD_MAP[opp.cardId];
+            sScore += 3 + getCreatureAttack(opp) * 1.4;
+            if (oppDef) {
+              sScore += getElementalModifier(pick.card.element, oppDef.element) * 3;
+            }
+          } else {
+            sScore += 1.5;
+          }
+          if (sScore > bestSlotScore) {
+            bestSlotScore = sScore;
+            bestSlot = s;
+          }
+        }
+        return { type: 'summon', handIndex: pick.idx, slot: bestSlot };
+      }
+    }
+
+    // 5. Direct damage spell to finish a wounded/threat creature cleanly
+    const burnIdx = ai.hand.findIndex((id) => {
+      const c = CARD_MAP[id];
+      return c?.category === 'spell' && c.spellEffect === 'direct_damage_2' && c.cost <= ai.energy;
+    });
+    if (burnIdx >= 0) {
+      let bestTarget = -1;
+      let bestScore = -1;
+      for (let s = 0; s < BOARD_SLOTS; s++) {
+        const opp = player.board[s];
+        if (!opp) continue;
+        const kills = getCreatureCurrentDef(opp) <= 2 ? 6 : 0;
+        const sc = kills + getCreatureAttack(opp) * 1.5;
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestTarget = s;
+        }
+      }
+      if (bestTarget >= 0) return { type: 'spell', handIndex: burnIdx, targetSlot: bestTarget };
+      return { type: 'spell', handIndex: burnIdx };
+    }
+
+    // 6. Equip relics onto highest-value evolved / durable carry
+    const occupiedSlots = [0, 1, 2].filter((s) => ai.board[s] !== null);
+    if (occupiedSlots.length > 0) {
+      const relicIdx = ai.hand.findIndex((id) => {
+        const c = CARD_MAP[id];
+        return c?.category === 'relic' && c.cost <= ai.energy;
+      });
+      if (relicIdx >= 0) {
+        const carrySlot = occupiedSlots.sort((a, b) => {
+          const ca = ai.board[a]!;
+          const cb = ai.board[b]!;
+          const sa = (CARD_MAP[ca.cardId]?.stage ?? 1) * 3 + getCreatureCurrentDef(ca) + getCreatureAttack(ca);
+          const sb = (CARD_MAP[cb.cardId]?.stage ?? 1) * 3 + getCreatureCurrentDef(cb) + getCreatureAttack(cb);
+          return sb - sa;
+        })[0];
+        return { type: 'relic', handIndex: relicIdx, slot: carrySlot };
+      }
+    }
+
+    // 7. Heal / Shield / Buff spells
+    for (let i = 0; i < ai.hand.length; i++) {
+      const c = CARD_MAP[ai.hand[i]];
+      if (!c || c.category !== 'spell' || c.cost > ai.energy) continue;
+      if (c.spellEffect === 'heal_creature_3') {
+        const wounded = [0, 1, 2]
+          .filter((s) => ai.board[s] !== null && ai.board[s]!.damageTaken >= 2)
+          .sort((a, b) => ai.board[b]!.damageTaken - ai.board[a]!.damageTaken);
+        if (wounded.length > 0) return { type: 'spell', handIndex: i, targetSlot: wounded[0] };
+      }
+      if (c.spellEffect === 'tide_shield_2' && ai.coreHp < ai.maxCoreHp) {
+        return { type: 'spell', handIndex: i };
+      }
+      if (c.spellEffect === 'cleanse_and_draw' && ai.hand.length <= 5) {
+        return { type: 'spell', handIndex: i };
+      }
+      if (c.spellEffect === 'buff_attack_2' && occupiedSlots.length > 0) {
+        const bestBuffSlot =
+          occupiedSlots.find((s) => !ai.board[s]!.hasAttackedThisTurn && player.board[s] === null) ??
+          occupiedSlots.find((s) => !ai.board[s]!.hasAttackedThisTurn && player.board[s] !== null);
+        if (bestBuffSlot !== undefined) return { type: 'spell', handIndex: i, targetSlot: bestBuffSlot };
+      }
+    }
+  }
+
+  // 8. Combat: open lanes first, then favorable/killing trades
+  const ready = [0, 1, 2].filter((s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn);
+  const openLane = ready.find((s) => player.board[s] === null);
+  if (openLane !== undefined) {
+    return { type: 'attack', slot: openLane, targetSlot: openLane };
+  }
+  for (const s of ready) {
+    return { type: 'attack', slot: s, targetSlot: s };
+  }
+
+  return { type: 'end' };
+}
+
+function computeMestreAction(state: GameState): AiActionStep {
+  const lethal = findImmediateLethalAction(state);
+  if (lethal) return lethal;
+
+  const ai = state.players.ai;
+  const player = state.players.player;
+
+  // Master scores every legal candidate action and picks the highest net board + tempo value
+  const candidates: Array<{ action: AiActionStep; score: number }> = [];
+
+  if (state.phase !== 'combat') {
+    // Summon candidates
+    const emptySlots = [0, 1, 2].filter((s) => ai.board[s] === null);
+    for (let handIndex = 0; handIndex < ai.hand.length; handIndex++) {
+      const card = CARD_MAP[ai.hand[handIndex]];
+      if (!card || card.cost > ai.energy) continue;
+
+      if (card.category === 'creature') {
+        for (const slot of emptySlots) {
+          let score = 4 + (card.attack ?? 0) * 1.4 + (card.defense ?? 0) * 1.3 + card.cost * 0.6;
+          const opp = player.board[slot];
+          if (opp) {
+            const oppDef = CARD_MAP[opp.cardId];
+            score += 3 + getCreatureAttack(opp) * 1.2;
+            if (oppDef) {
+              score += getElementalModifier(card.element, oppDef.element) * 3.2;
+            }
+          } else {
+            score += 1.2;
+          }
+          candidates.push({ action: { type: 'summon', handIndex, slot }, score });
+        }
+      } else if (card.category === 'relic') {
+        for (let slot = 0; slot < BOARD_SLOTS; slot++) {
+          const ally = ai.board[slot];
+          if (!ally) continue;
+          const allyDef = CARD_MAP[ally.cardId];
+          let score = 3.5 + (allyDef?.stage ?? 1) * 2.8 + getCreatureCurrentDef(ally) * 0.9;
+          if (ally.relics.length >= 1) score += 1.2; // Reward stacking on protected carry
+          if (card.relicEffect === 'basalt_aegis' || card.relicEffect === 'def_plus_2') {
+            score += ally.damageTaken * 1.6;
+          }
+          candidates.push({ action: { type: 'relic', handIndex, slot }, score });
+        }
+      } else if (card.category === 'spell') {
+        if (card.spellEffect === 'aoe_ember_1') {
+          const enemies = player.board.filter((b): b is BoardCreature => b !== null);
+          if (enemies.length > 0) {
+            const kills = enemies.filter((e) => getCreatureCurrentDef(e) <= 1).length;
+            const instinctEnablers = enemies.filter(
+              (e, idx) => e.damageTaken === 0 && ai.board[idx] && CARD_MAP[ai.board[idx]!.cardId]?.talent === 'ember_instinct'
+            ).length;
+            const score = enemies.length * 3.2 + kills * 5.5 + instinctEnablers * 2.8;
+            candidates.push({ action: { type: 'spell', handIndex }, score });
+          }
+        } else if (card.spellEffect === 'direct_damage_2') {
+          for (let s = 0; s < BOARD_SLOTS; s++) {
+            const opp = player.board[s];
+            if (!opp) continue;
+            const kills = getCreatureCurrentDef(opp) <= 2;
+            const score = (kills ? 9.5 + getCreatureAttack(opp) * 2.0 : 3.2) + (ai.board[s] && CARD_MAP[ai.board[s]!.cardId]?.talent === 'ember_instinct' && opp.damageTaken === 0 ? 2.5 : 0);
+            candidates.push({ action: { type: 'spell', handIndex, targetSlot: s }, score });
+          }
+          if (player.board.every((b) => b === null)) {
+            candidates.push({ action: { type: 'spell', handIndex }, score: player.coreHp <= 6 ? 12 : 4.5 });
+          }
+        } else if (card.spellEffect === 'cleanse_and_draw' && ai.hand.length <= 5) {
+          candidates.push({ action: { type: 'spell', handIndex }, score: ai.hand.length <= 2 ? 10.5 : 6.0 });
+        } else if (card.spellEffect === 'heal_creature_3') {
+          for (let s = 0; s < BOARD_SLOTS; s++) {
+            const ally = ai.board[s];
+            if (!ally || ally.damageTaken < 2) continue;
+            const healed = Math.min(3, ally.damageTaken);
+            const score = healed * 2.4 + (CARD_MAP[ally.cardId]?.stage ?? 1) * 1.5;
+            candidates.push({ action: { type: 'spell', handIndex, targetSlot: s }, score });
+          }
+        } else if (card.spellEffect === 'tide_shield_2' && ai.coreHp < ai.maxCoreHp) {
+          const urgency = ai.coreHp <= 10 ? 4.5 : 1.0;
+          candidates.push({ action: { type: 'spell', handIndex }, score: 4.5 + urgency });
+        } else if (card.spellEffect === 'buff_attack_2') {
+          for (let s = 0; s < BOARD_SLOTS; s++) {
+            const ally = ai.board[s];
+            if (!ally || ally.hasAttackedThisTurn) continue;
+            const opp = player.board[s];
+            if (!opp) {
+              candidates.push({ action: { type: 'spell', handIndex, targetSlot: s }, score: 6.2 });
+            } else {
+              const dmgNow = estimateAttackDamage(ally, opp);
+              const hpOpp = getCreatureCurrentDef(opp);
+              if (dmgNow < hpOpp && dmgNow + 2 >= hpOpp) {
+                candidates.push({ action: { type: 'spell', handIndex, targetSlot: s }, score: 8.8 });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Evolution candidates
+    for (let slot = 0; slot < BOARD_SLOTS; slot++) {
+      const check = canEvolveCreature(state, 'ai', slot);
+      if (!check.allowed) continue;
+      for (const opt of check.options) {
+        if (opt.cost > ai.energy) continue;
+        const score = scoreEvolutionChoice(opt, ai, player, slot) + 2.5;
+        candidates.push({ action: { type: 'evolve', slot, targetId: opt.id }, score });
+      }
+    }
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => b.score - a.score);
+      if (candidates[0].score > 3.0) {
+        return candidates[0].action;
+      }
+    }
+  }
+
+  // Master combat selection: score every attack strictly
+  const attackCandidates: Array<{ action: AiActionStep; score: number }> = [];
+  for (let slot = 0; slot < BOARD_SLOTS; slot++) {
+    const c = ai.board[slot];
+    if (!c || c.hasAttackedThisTurn) continue;
+    const opp = player.board[slot];
+    if (!opp) {
+      const dmg = estimateAttackDamage(c, null);
+      attackCandidates.push({ action: { type: 'attack', slot, targetSlot: slot }, score: 10 + dmg * 2 });
+      continue;
+    }
+    const dmg = estimateAttackDamage(c, opp);
+    const oppHp = getCreatureCurrentDef(opp);
+    const kills = dmg >= oppHp;
+    const oppStage = CARD_MAP[opp.cardId]?.stage ?? 1;
+
+    // Total sequential pressure across all occupied enemy creatures (no retaliation on own turn)
+    let totalDmg = dmg;
+    let totalKills = kills ? 1 : 0;
+    const atkDef = CARD_MAP[c.cardId];
+    for (let offset = 1; offset < BOARD_SLOTS; offset++) {
+      const next = player.board[(slot + offset) % BOARD_SLOTS];
+      if (!next) continue;
+      const nextDef = CARD_MAP[next.cardId];
+      const nextMod = atkDef && nextDef ? getElementalModifier(atkDef.element, nextDef.element) : 0;
+      let nextRaw = getCreatureAttack(c) + nextMod;
+      if (atkDef?.talent === 'ember_instinct' && next.damageTaken > 0) nextRaw += 1;
+      if (atkDef?.talent === 'abyssal_strike' && next.damageTaken === 0) nextRaw += 1;
+      let nd = computeSequentialHitRawDamage(atkDef?.stage, Math.max(1, nextRaw));
+      if (nextDef?.talent === 'obsidian_shell' && !next.shellUsedThisTurn) {
+        nd = Math.max(0, nd - 1);
+      }
+      totalDmg += nd;
+      if (nd >= getCreatureCurrentDef(next)) totalKills += 1;
+    }
+
+    let score = 6 + totalDmg * 1.4 + totalKills * 5 + (kills ? oppStage * 2 : 0);
+    if (CARD_MAP[c.cardId]?.talent === 'solar_surge') score += 2.2;
+    if (totalKills > 0 && CARD_MAP[c.cardId]?.talent === 'cinder_fury') score += 3.0;
+    if (ai.coreHp <= 6 && getCreatureAttack(opp) >= 3) score += 5;
+
+    attackCandidates.push({ action: { type: 'attack', slot, targetSlot: slot }, score });
+  }
+
+  if (attackCandidates.length > 0) {
+    attackCandidates.sort((a, b) => b.score - a.score);
+    return attackCandidates[0].action;
+  }
+
+  return { type: 'end' };
+}
+
+/**
+ * Pure in-game tactical opponent algorithm (zero external AI/LLM calls).
+ * Scales cleanly across 4 deterministic/heuristic difficulty tiers tied to player level.
+ */
+export type AiActionStep =
+  | { type: 'summon'; handIndex: number; slot: number }
+  | { type: 'evolve'; slot: number; targetId: string }
+  | { type: 'relic'; handIndex: number; slot: number }
+  | { type: 'spell'; handIndex: number; targetSlot?: number }
+  | { type: 'attack'; slot: number; targetSlot?: number }
+  | { type: 'end' };
+
+export function computeNextAiAction(
+  state: GameState,
+  difficulty: BotDifficulty = 'intermediario'
+): AiActionStep {
+  if (state.status !== 'playing' || state.activeSide !== 'ai') return { type: 'end' };
+  switch (difficulty) {
+    case 'iniciante':
+      return computeInicianteAction(state);
+    case 'avancado':
+      return computeAvancadoAction(state);
+    case 'mestre':
+      return computeMestreAction(state);
+    case 'intermediario':
+    default:
+      return computeIntermediarioAction(state);
+  }
+}

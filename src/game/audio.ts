@@ -1,0 +1,402 @@
+/**
+ * Motor de áudio procedural ARCANA via Web Audio API.
+ * Inclui SFX completos (dano, cura, movimento, arrasto, flip, close-up, invocação,
+ * evolução, magia, escudo, erro, vitória/derrota) e BGM em loop atmosférico (Portal & Arena).
+ * Zero arquivos externos — funciona offline e em mobile sem falhas de rede.
+ */
+
+export type BgmMode = 'portal' | 'arena';
+
+class ArcanaAudio {
+  private ctx: AudioContext | null = null;
+  private sfxGain: GainNode | null = null;
+  private bgmGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+
+  private _muted = false;
+  private _bgmMuted = false;
+  private bgmMode: BgmMode | null = null;
+  private bgmTimer: number | null = null;
+  private bgmStep = 0;
+  private lastDragMs = 0;
+  private unlocked = false;
+
+  get muted(): boolean {
+    return this._muted;
+  }
+
+  set muted(val: boolean) {
+    this._muted = val;
+    if (this.sfxGain && this.ctx) {
+      this.sfxGain.gain.setTargetAtTime(val ? 0.0001 : 0.9, this.ctx.currentTime, 0.04);
+    }
+    this.syncBgmVolume();
+    if (!val && this.bgmMode && !this.bgmTimer) {
+      this.startLoopTimer();
+    }
+  }
+
+  get bgmMuted(): boolean {
+    return this._bgmMuted;
+  }
+
+  set bgmMuted(val: boolean) {
+    this._bgmMuted = val;
+    this.syncBgmVolume();
+    if (!val && !this._muted && this.bgmMode && !this.bgmTimer) {
+      this.startLoopTimer();
+    }
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    try {
+      if (!this.ctx) {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return null;
+        this.ctx = new AudioCtx();
+
+        this.sfxGain = this.ctx.createGain();
+        this.sfxGain.gain.value = this._muted ? 0.0001 : 0.9;
+        this.sfxGain.connect(this.ctx.destination);
+
+        this.bgmGain = this.ctx.createGain();
+        this.bgmGain.gain.value = this._muted || this._bgmMuted ? 0.0001 : 0.14;
+        this.bgmGain.connect(this.ctx.destination);
+
+        // Pre-allocate 1.0s white noise buffer once (zero GC during play)
+        const sampleRate = this.ctx.sampleRate;
+        const length = sampleRate;
+        const buffer = this.ctx.createBuffer(1, length, sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < length; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        this.noiseBuffer = buffer;
+      }
+
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      this.unlocked = true;
+      return this.ctx;
+    } catch {
+      return null;
+    }
+  }
+
+  public unlock(): void {
+    this.ensureContext();
+    if (this.bgmMode && !this.bgmTimer && !this._muted && !this._bgmMuted) {
+      this.startLoopTimer();
+    }
+  }
+
+  private syncBgmVolume(): void {
+    if (!this.bgmGain || !this.ctx) return;
+    const target = this._muted || this._bgmMuted || !this.bgmMode ? 0.0001 : this.bgmMode === 'arena' ? 0.15 : 0.11;
+    this.bgmGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.15);
+  }
+
+  private playTone(
+    freq: number,
+    endFreq: number,
+    duration: number,
+    type: OscillatorType = 'triangle',
+    gainPeak = 0.08,
+    delay = 0,
+    bus: 'sfx' | 'bgm' = 'sfx',
+    filterFreq?: number
+  ): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (bus === 'sfx' && this._muted) return;
+    if (bus === 'bgm' && (this._muted || this._bgmMuted)) return;
+
+    const targetBus = bus === 'bgm' ? this.bgmGain : this.sfxGain;
+    if (!targetBus) return;
+
+    const now = ctx.currentTime + delay;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(24, freq), now);
+    if (endFreq !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(24, endFreq), now + duration);
+    }
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(gainPeak, now + Math.min(0.025, duration * 0.25));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    if (filterFreq) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(filterFreq, now);
+      osc.connect(filter);
+      filter.connect(gain);
+    } else {
+      osc.connect(gain);
+    }
+
+    gain.connect(targetBus);
+    osc.start(now);
+    osc.stop(now + duration + 0.03);
+  }
+
+  private playNoiseBurst(
+    duration: number,
+    startFreq: number,
+    endFreq: number,
+    gainPeak = 0.08,
+    filterType: BiquadFilterType = 'bandpass',
+    q = 1.6,
+    delay = 0
+  ): void {
+    if (this._muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.noiseBuffer || !this.sfxGain) return;
+
+    const now = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.Q.setValueAtTime(q, now);
+    filter.frequency.setValueAtTime(Math.max(60, startFreq), now);
+    if (endFreq !== startFreq) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(60, endFreq), now + duration);
+    }
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(gainPeak, now + Math.min(0.012, duration * 0.2));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+
+    src.start(now, Math.random() * 0.35, duration + 0.02);
+    src.stop(now + duration + 0.03);
+  }
+
+  // ——— SFX: Movimento, Seleção, Arrasto, Flip & Close-up ———
+
+  playSelect(): void {
+    this.playTone(520, 680, 0.065, 'triangle', 0.055);
+    this.playNoiseBurst(0.045, 1900, 1100, 0.025, 'highpass', 1.2);
+  }
+
+  playMove(): void {
+    const now = performance.now();
+    if (now - this.lastDragMs < 75) return;
+    this.lastDragMs = now;
+    this.playNoiseBurst(0.06, 950, 1650, 0.028, 'bandpass', 2.0);
+  }
+
+  playDragStart(): void {
+    this.playNoiseBurst(0.09, 650, 1900, 0.04, 'bandpass', 1.8);
+    this.playTone(280, 390, 0.07, 'sine', 0.04);
+  }
+
+  playDragRelease(): void {
+    this.playNoiseBurst(0.08, 1650, 580, 0.035, 'bandpass', 1.6);
+    this.playTone(320, 210, 0.065, 'triangle', 0.035);
+  }
+
+  playFlip(): void {
+    this.playNoiseBurst(0.075, 2400, 820, 0.055, 'bandpass', 2.2);
+    this.playTone(420, 640, 0.09, 'sine', 0.045, 0.02);
+  }
+
+  playZoomOpen(): void {
+    this.playFlip();
+    this.playTone(392, 587.3, 0.19, 'sine', 0.055, 0.02);
+    this.playTone(587.3, 783.9, 0.22, 'triangle', 0.038, 0.06);
+  }
+
+  playZoomClose(): void {
+    this.playNoiseBurst(0.065, 1500, 600, 0.032, 'bandpass', 1.8);
+    this.playTone(520, 320, 0.13, 'sine', 0.04);
+  }
+
+  playError(): void {
+    this.playTone(170, 130, 0.08, 'triangle', 0.06, 0);
+    this.playTone(145, 110, 0.1, 'triangle', 0.05, 0.085);
+  }
+
+  // ——— SFX: Ações de Partida (Dano, Cura, Escudo, Combate, Evolução, Magia) ———
+
+  playSummon(): void {
+    this.playFlip();
+    this.playTone(130, 72, 0.22, 'sine', 0.11);
+    this.playTone(220, 330, 0.16, 'triangle', 0.085, 0.02);
+    this.playTone(440, 523.2, 0.22, 'sine', 0.055, 0.06);
+  }
+
+  playEvolve(): void {
+    this.playNoiseBurst(0.32, 420, 2600, 0.065, 'bandpass', 1.5);
+    this.playTone(261.6, 261.6, 0.48, 'triangle', 0.075, 0);
+    this.playTone(329.6, 329.6, 0.48, 'triangle', 0.075, 0.07);
+    this.playTone(392.0, 392.0, 0.54, 'sine', 0.085, 0.14);
+    this.playTone(523.2, 659.2, 0.62, 'sine', 0.095, 0.22);
+    this.playTone(783.9, 1046.5, 0.45, 'sine', 0.05, 0.3);
+  }
+
+  playAttack(advantage = false): void {
+    // Whoosh launch
+    this.playNoiseBurst(0.11, 1800, 480, 0.07, 'bandpass', 1.4);
+    this.playTone(advantage ? 210 : 165, 52, 0.18, 'sawtooth', 0.085, 0.02, 'sfx', 1100);
+    if (advantage) {
+      this.playTone(620, 880, 0.14, 'triangle', 0.055, 0.04);
+    }
+  }
+
+  playDamage(heavy = false): void {
+    this.playNoiseBurst(heavy ? 0.2 : 0.13, heavy ? 520 : 880, 140, heavy ? 0.13 : 0.09, 'lowpass', 1.1);
+    this.playTone(heavy ? 125 : 155, 38, heavy ? 0.26 : 0.16, 'triangle', heavy ? 0.13 : 0.095);
+    if (heavy) {
+      this.playTone(90, 30, 0.32, 'sawtooth', 0.06, 0.02, 'sfx', 420);
+    }
+  }
+
+  playHeal(): void {
+    // Shimmering arcane harp arpeggio
+    this.playTone(523.2, 523.2, 0.28, 'sine', 0.065, 0);
+    this.playTone(659.2, 659.2, 0.3, 'sine', 0.065, 0.06);
+    this.playTone(783.9, 783.9, 0.34, 'sine', 0.06, 0.12);
+    this.playTone(987.7, 1046.5, 0.42, 'triangle', 0.045, 0.18);
+  }
+
+  playShield(): void {
+    this.playTone(392, 587.3, 0.16, 'triangle', 0.065, 0);
+    this.playTone(783.9, 783.9, 0.28, 'sine', 0.055, 0.04);
+  }
+
+  playSpell(): void {
+    this.playNoiseBurst(0.28, 700, 2900, 0.06, 'bandpass', 2.4);
+    this.playTone(520, 290, 0.25, 'sine', 0.08);
+    this.playTone(780, 560, 0.22, 'triangle', 0.05, 0.06);
+    this.playTone(1046.5, 783.9, 0.24, 'sine', 0.035, 0.11);
+  }
+
+  playRelic(): void {
+    this.playTone(480, 640, 0.13, 'triangle', 0.065);
+    this.playTone(720, 960, 0.18, 'sine', 0.055, 0.05);
+    this.playNoiseBurst(0.06, 2200, 1400, 0.03, 'highpass', 1.2, 0.02);
+  }
+
+  playTurn(): void {
+    this.playTone(329.6, 392.0, 0.16, 'sine', 0.055);
+    this.playTone(493.8, 523.2, 0.18, 'triangle', 0.035, 0.05);
+  }
+
+  playVictory(): void {
+    this.playNoiseBurst(0.35, 1200, 3200, 0.045, 'bandpass', 1.8, 0.15);
+    this.playTone(392, 392, 0.24, 'triangle', 0.085, 0);
+    this.playTone(493.8, 493.8, 0.24, 'triangle', 0.085, 0.12);
+    this.playTone(587.3, 587.3, 0.3, 'triangle', 0.085, 0.24);
+    this.playTone(783.9, 783.9, 0.65, 'sine', 0.1, 0.36);
+    this.playTone(987.7, 1046.5, 0.55, 'sine', 0.055, 0.44);
+  }
+
+  playDefeat(): void {
+    this.playTone(293.6, 261.6, 0.28, 'triangle', 0.075, 0);
+    this.playTone(220, 174.6, 0.5, 'sine', 0.085, 0.18);
+    this.playTone(130.8, 98, 0.6, 'triangle', 0.06, 0.32, 'sfx', 480);
+  }
+
+  // ——— BGM Procedural Loop (Dórian Arcano) ———
+
+  public startBgm(mode: BgmMode): void {
+    if (this.bgmMode === mode && this.bgmTimer) return;
+    this.bgmMode = mode;
+    this.bgmStep = 0;
+    this.syncBgmVolume();
+    if (this.unlocked && !this._muted && !this._bgmMuted) {
+      this.startLoopTimer();
+    }
+  }
+
+  public stopBgm(): void {
+    this.bgmMode = null;
+    if (this.bgmTimer !== null) {
+      window.clearInterval(this.bgmTimer);
+      this.bgmTimer = null;
+    }
+    this.syncBgmVolume();
+  }
+
+  public pauseBgm(paused: boolean): void {
+    if (!this.bgmGain || !this.ctx) return;
+    if (paused) {
+      this.bgmGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.18);
+    } else {
+      this.syncBgmVolume();
+    }
+  }
+
+  private startLoopTimer(): void {
+    if (this.bgmTimer !== null) {
+      window.clearInterval(this.bgmTimer);
+      this.bgmTimer = null;
+    }
+    // 16-step dark-fantasy loop in D Dorian (D, E, F, G, A, B, C)
+    const stepMs = this.bgmMode === 'arena' ? 420 : 620;
+    const playStep = () => {
+      if (this._muted || this._bgmMuted || !this.bgmMode || !this.ctx || this.ctx.state !== 'running') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+
+      const s = this.bgmStep % 16;
+      this.bgmStep++;
+
+      if (this.bgmMode === 'portal') {
+        // Serene mystical pads + harp notes
+        const pads: Record<number, [number, number]> = {
+          0: [146.8, 220.0], // Dm
+          4: [130.8, 196.0], // C
+          8: [116.5, 174.6], // Bb
+          12: [130.8, 196.0] // C
+        };
+        if (pads[s]) {
+          const [root, fifth] = pads[s];
+          this.playTone(root, root, 2.4, 'sine', 0.28, 0, 'bgm', 520);
+          this.playTone(fifth, fifth, 2.4, 'triangle', 0.12, 0, 'bgm', 480);
+        }
+        const arp = [293.6, 0, 349.2, 440.0, 392.0, 0, 329.6, 0, 293.6, 0, 349.2, 523.2, 440.0, 0, 392.0, 329.6];
+        const note = arp[s];
+        if (note > 0) {
+          this.playTone(note, note, 0.95, 'sine', 0.16, 0, 'bgm', 1400);
+        }
+      } else {
+        // Arena: driving arcane pulse + tactical bass + harp motif
+        const bassSeq = [73.4, 73.4, 87.3, 73.4, 65.4, 65.4, 73.4, 82.4, 58.3, 58.3, 73.4, 87.3, 65.4, 73.4, 82.4, 65.4];
+        const bass = bassSeq[s];
+        this.playTone(bass, bass * 0.98, 0.34, 'triangle', s % 4 === 0 ? 0.34 : 0.2, 0, 'bgm', 320);
+
+        // Ambient chord swell every 4 steps
+        const chords: Record<number, number> = { 0: 146.8, 4: 130.8, 8: 116.5, 12: 164.8 };
+        if (chords[s]) {
+          const c = chords[s];
+          this.playTone(c * 2, c * 2, 1.5, 'sine', 0.11, 0, 'bgm', 900);
+        }
+
+        // Delicate mystical plucked motif
+        const motif = [293.6, 0, 440.0, 349.2, 0, 392.0, 0, 329.6, 293.6, 0, 523.2, 440.0, 392.0, 0, 349.2, 329.6];
+        const n = motif[s];
+        if (n > 0) {
+          this.playTone(n, n, 0.42, 'sine', 0.13, 0, 'bgm', 1650);
+        }
+      }
+    };
+
+    playStep();
+    this.bgmTimer = window.setInterval(playStep, stepMs);
+  }
+}
+
+export const arcanaAudio = new ArcanaAudio();

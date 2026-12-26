@@ -1,0 +1,6 @@
+{
+  "name": "ARCANA — TCG Estratégico & Laboratório GDD",
+  "description": "Protótipo jogável 1v1 do TCG digital ARCANA com evolução ramificada de criaturas, matriz elemental assimétrica, análise crítica do GDD 0.1, simulador matemático de balanceamento, enciclopédia e deck builder.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

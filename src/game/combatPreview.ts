@@ -1,0 +1,611 @@
+import { CARD_MAP, type CardDef, type RelicEffectId } from '../data/cards';
+import { getElementalModifier } from '../data/elements';
+import type { FilteredBoardCreature, FilteredLogEvent } from '../shared/protocol';
+import type { ChainHit } from './engine';
+
+export type { ChainHit };
+
+export type CalloutTone =
+  | 'damage'
+  | 'buff'
+  | 'heal'
+  | 'evolve'
+  | 'relic'
+  | 'spell'
+  | 'shield'
+  | 'summon'
+  | 'destroy';
+
+export interface PreviewTrigger {
+  label: string;
+  delta: string;
+  tone: 'buff' | 'damage' | 'element' | 'shield' | 'splash';
+}
+
+export interface AttackPreview {
+  outgoing: number;
+  retaliation: number;
+  elementalMod: number;
+  defenderKilled: boolean;
+  attackerKilled: boolean;
+  coreSplash: number;
+  defenderMitigated: number;
+  attackerMitigated: number;
+  cinderFuryWillTrigger: boolean;
+  isDirectCore: boolean;
+  chainHits: ChainHit[];
+  chainTotal: number;
+  triggers: PreviewTrigger[];
+  shortLabel: string;
+  tooltip: string;
+}
+
+export interface SpellTargetPreview {
+  badge: string;
+  detail: string;
+  tone: CalloutTone;
+  lethal?: boolean;
+  mitigated?: boolean;
+}
+
+export interface StatusBadge {
+  label: string;
+  tone: 'buff' | 'temp' | 'debuff' | 'shield' | 'evolve' | 'neutral';
+}
+
+export interface CreatureStatusSummary {
+  attackBase: number;
+  attackPerm: number;
+  attackTemp: number;
+  attackTotal: number;
+  defBase: number;
+  defPerm: number;
+  defTemp: number;
+  defMax: number;
+  defCurrent: number;
+  damageTaken: number;
+  isAttackBuffed: boolean;
+  isDefBuffed: boolean;
+  isWounded: boolean;
+  hasEvolved: boolean;
+  shieldReady: boolean;
+  evolutionChain: Array<{ id: string; name: string; stage?: number }>;
+  relicDetails: Array<{ id: string; name: string; summary: string }>;
+  badges: StatusBadge[];
+  talentNote?: string;
+}
+
+export interface ActionCallout {
+  id: number;
+  tone: CalloutTone;
+  card?: CardDef;
+  cardRole?: string;
+  targetCard?: CardDef;
+  targetRole?: string;
+  tag: string;
+  title: string;
+  detail: string;
+  effects?: string[];
+  delta?: string;
+  stepNumber?: number;
+  totalSteps?: number;
+  durationMs?: number;
+}
+
+export interface FloatingPopup {
+  id: number;
+  side: 'player' | 'ai';
+  slot: number | 'core';
+  badge: string;
+  detail?: string;
+  tone: CalloutTone;
+  stackIndex: number;
+}
+
+export const RELIC_EFFECT_SHORT: Record<RelicEffectId, string> = {
+  atk_plus_1: '+1 ATQ perm.',
+  ember_blade: '+2 ATQ perm.',
+  def_plus_2: '+2 DEF, cura 1',
+  basalt_aegis: '+2 DEF, cura 2',
+  pearl_amulet: '+1 DEF, +1 HP/turno',
+  tidal_lens: '+1 ATQ / +1 DEF'
+};
+
+export function getRelicEffectSummary(card: CardDef | undefined): string {
+  if (!card?.relicEffect) return 'Relíquia equipada';
+  return RELIC_EFFECT_SHORT[card.relicEffect];
+}
+
+export function getEffectiveAtk(c: Pick<FilteredBoardCreature, 'baseAttack' | 'permanentAttackBonus' | 'tempAttackBonus'>): number {
+  return Math.max(0, c.baseAttack + c.permanentAttackBonus + c.tempAttackBonus);
+}
+
+export function getEffectiveMaxDef(c: Pick<FilteredBoardCreature, 'maxDef'>): number {
+  return Math.max(1, c.maxDef);
+}
+
+/**
+ * Shared sequential-hit damage rule:
+ * - Stage I & II: 50% (rounded down, min 1) on secondary enemy creatures
+ * - Stage III (apex transcendence): 100% full sweep on every enemy creature
+ */
+export function computeSequentialHitRawDamage(
+  attackerStage: number | undefined,
+  baseTargetedAtk: number
+): number {
+  if ((attackerStage ?? 1) >= 3) return Math.max(1, baseTargetedAtk);
+  return Math.max(1, Math.floor(baseTargetedAtk / 2));
+}
+
+/**
+ * Pure forecast of combat damage, retaliation, elemental modifiers,
+ * mitigation (Casca Ancestral), bonus talent triggers, and Ataque em cadeia spillover.
+ */
+export function getAttackPreview(
+  attacker: FilteredBoardCreature,
+  defender: FilteredBoardCreature | null,
+  allEnemyBoard?: (FilteredBoardCreature | null)[]
+): AttackPreview {
+  const atkDef = CARD_MAP[attacker.cardId];
+  const atkTotal = getEffectiveAtk(attacker);
+  const triggers: PreviewTrigger[] = [];
+
+  if (!defender || !atkDef) {
+    let dmg = atkTotal;
+    if (atkDef?.talent === 'blazing_tempo') {
+      dmg += 1;
+      triggers.push({ label: 'Ímpeto de Cinza', delta: '+1 Núcleo', tone: 'buff' });
+    }
+    if (atkDef?.talent === 'solar_surge') {
+      dmg += 1;
+      triggers.push({ label: 'Pulso Solar', delta: '+1 Núcleo', tone: 'splash' });
+    }
+    dmg = Math.max(1, dmg);
+    const shortLabel = `⚔ ${dmg} Núcleo`;
+    const tooltip = [
+      `Ataque direto ao Núcleo: ${dmg} dano`,
+      ...triggers.map((t) => `${t.label} (${t.delta})`)
+    ].join(' · ');
+    return {
+      outgoing: dmg,
+      retaliation: 0,
+      elementalMod: 0,
+      defenderKilled: false,
+      attackerKilled: false,
+      coreSplash: atkDef?.talent === 'solar_surge' ? 1 : 0,
+      defenderMitigated: 0,
+      attackerMitigated: 0,
+      cinderFuryWillTrigger: false,
+      isDirectCore: true,
+      chainHits: [],
+      chainTotal: 0,
+      triggers,
+      shortLabel,
+      tooltip
+    };
+  }
+
+  const defDef = CARD_MAP[defender.cardId];
+  if (!defDef) {
+    const outgoing = Math.max(1, atkTotal);
+    return {
+      outgoing,
+      retaliation: 0,
+      elementalMod: 0,
+      defenderKilled: outgoing >= defender.currentDef,
+      attackerKilled: false,
+      coreSplash: 0,
+      defenderMitigated: 0,
+      attackerMitigated: 0,
+      cinderFuryWillTrigger: false,
+      isDirectCore: false,
+      chainHits: [],
+      chainTotal: 0,
+      triggers,
+      shortLabel: `⚔ ${outgoing}`,
+      tooltip: `Dano previsto: ${outgoing}`
+    };
+  }
+
+  const elementalMod = getElementalModifier(atkDef.element, defDef.element);
+  let rawAtk = atkTotal + elementalMod;
+
+  if (elementalMod > 0) {
+    triggers.push({ label: 'Vantagem elemental', delta: '+1 ATQ', tone: 'element' });
+  } else if (elementalMod < 0) {
+    triggers.push({ label: 'Resistência elemental', delta: '-1 ATQ', tone: 'damage' });
+  }
+
+  if (atkDef.talent === 'ember_instinct' && defender.damageTaken > 0) {
+    rawAtk += 1;
+    triggers.push({ label: 'Instinto Predador', delta: '+1 vs ferido', tone: 'buff' });
+  }
+  if (atkDef.talent === 'abyssal_strike' && defender.damageTaken === 0) {
+    rawAtk += 1;
+    triggers.push({ label: 'Farpas Abissais', delta: '+1 vs intacto', tone: 'buff' });
+  }
+
+  rawAtk = Math.max(1, rawAtk);
+  let defenderMitigated = 0;
+  let outgoing = rawAtk;
+  if (defDef.talent === 'obsidian_shell' && !defender.shellUsedThisTurn) {
+    defenderMitigated = Math.min(1, outgoing);
+    outgoing = Math.max(0, outgoing - 1);
+    triggers.push({ label: 'Casca Ancestral (alvo)', delta: '-1 dano', tone: 'shield' });
+  }
+
+  // No retaliation: attacker takes zero damage from defenders on its own turn
+  const attackerMitigated = 0;
+  const retaliation = 0;
+
+  const coreSplash = atkDef.talent === 'solar_surge' ? 1 : 0;
+  if (coreSplash > 0) {
+    triggers.push({ label: 'Pulso Solar', delta: '+1 Núcleo', tone: 'splash' });
+  }
+
+  const defenderKilled = outgoing >= defender.currentDef;
+  const attackerKilled = false;
+
+  // Cyclic Ataque em sequência (mirrors engine.ts resolveAttack identically)
+  const chainHits: ChainHit[] = [];
+  if (allEnemyBoard) {
+    const boardLen = allEnemyBoard.length;
+    const startSlot = defender.slot;
+    for (let offset = 1; offset < boardLen; offset++) {
+      const nextSlot = (startSlot + offset) % boardLen;
+      const nextEnemy = allEnemyBoard[nextSlot];
+      if (!nextEnemy) continue;
+      const nextDef = CARD_MAP[nextEnemy.cardId];
+      const nextName = nextDef?.name ?? 'Alvo';
+      const nextMod = nextDef ? getElementalModifier(atkDef.element, nextDef.element) : 0;
+      let nextRawAtk = atkTotal + nextMod;
+      if (atkDef.talent === 'ember_instinct' && nextEnemy.damageTaken > 0) nextRawAtk += 1;
+      if (atkDef.talent === 'abyssal_strike' && nextEnemy.damageTaken === 0) nextRawAtk += 1;
+      nextRawAtk = computeSequentialHitRawDamage(atkDef.stage, Math.max(1, nextRawAtk));
+
+      const nextShellReady = nextDef?.talent === 'obsidian_shell' && !nextEnemy.shellUsedThisTurn;
+      const mitigated = nextShellReady ? Math.min(1, nextRawAtk) : 0;
+      const dealt = Math.max(0, nextRawAtk - mitigated);
+      const killedNext = dealt >= nextEnemy.currentDef;
+      const absorbed = Math.min(dealt, nextEnemy.currentDef);
+      chainHits.push({
+        targetSlot: nextSlot,
+        targetName: nextName,
+        amount: absorbed,
+        killed: killedNext,
+        mitigated
+      });
+    }
+  }
+  const chainTotal = chainHits.reduce((sum, h) => sum + h.amount, 0);
+  if (chainHits.length > 0) {
+    const chainDesc = chainHits
+      .map(
+        (h) =>
+          `${h.amount} em ${h.targetName ?? (typeof h.targetSlot === 'number' ? `Pos. ${h.targetSlot + 1}` : 'Núcleo')}${h.killed ? ' (KO)' : ''}${h.mitigated > 0 ? ' (Casca -1)' : ''}`
+      )
+      .join(', ');
+    triggers.push({
+      label: 'Ataque em sequência',
+      delta: chainTotal > 0 ? `+${chainTotal} (${chainDesc})` : `0 (${chainDesc})`,
+      tone: 'splash'
+    });
+  }
+
+  const anyKilled = defenderKilled || chainHits.some((h) => h.killed);
+  const cinderFuryWillTrigger = anyKilled && atkDef.talent === 'cinder_fury';
+  if (cinderFuryWillTrigger) {
+    triggers.push({ label: 'Fúria Crescente', delta: '+1 ATQ perm.', tone: 'buff' });
+  }
+
+  const shortParts = [`⚔ ${outgoing}${defenderKilled ? ' KO' : ''}`];
+  if (chainTotal > 0) {
+    shortParts.push(`→+${chainTotal}`);
+  }
+  const shortLabel = shortParts.join(' ');
+
+  const isFullSweep = (atkDef.stage ?? 1) >= 3;
+  const tooltip = [
+    `Causa ${outgoing} dano${defenderKilled ? ' (DERROTA alvo)' : ''}`,
+    isFullSweep
+      ? 'Estágio III: varredura total (100%) em sequência'
+      : 'Alvos em sequência sofrem 50% (mín. 1)',
+    'Sem contra-ataque no seu turno',
+    ...triggers.map((t) => `${t.label}: ${t.delta}`)
+  ].join(' · ');
+
+  return {
+    outgoing,
+    retaliation,
+    elementalMod,
+    defenderKilled,
+    attackerKilled,
+    coreSplash,
+    defenderMitigated,
+    attackerMitigated,
+    cinderFuryWillTrigger,
+    isDirectCore: false,
+    chainHits,
+    chainTotal,
+    triggers,
+    shortLabel,
+    tooltip
+  };
+}
+
+/**
+ * Preview badge for targeting spells or relics over valid board creatures.
+ */
+export function getCardPreviewOnCreature(
+  handCard: CardDef,
+  target: FilteredBoardCreature,
+  targetSide: 'player' | 'ai'
+): SpellTargetPreview | null {
+  const targetDef = CARD_MAP[target.cardId];
+  const shellReady = targetDef?.talent === 'obsidian_shell' && !target.shellUsedThisTurn;
+
+  if (handCard.category === 'relic' && targetSide === 'player') {
+    return {
+      badge: getRelicEffectSummary(handCard),
+      detail: `${handCard.name} equipa nesta criatura`,
+      tone: 'relic'
+    };
+  }
+
+  if (handCard.category !== 'spell') return null;
+
+  if (targetSide === 'ai' && handCard.spellEffect === 'direct_damage_2') {
+    const dmg = shellReady ? 1 : 2;
+    const lethal = dmg >= target.currentDef;
+    return {
+      badge: lethal ? `-${dmg} KO!` : `-${dmg} DEF`,
+      detail: shellReady ? 'Casca Ancestral reduz 1 dano' : `${handCard.name}: 2 dano direto`,
+      tone: 'damage',
+      lethal,
+      mitigated: shellReady
+    };
+  }
+
+  if (targetSide === 'ai' && handCard.spellEffect === 'aoe_ember_1') {
+    const dmg = shellReady ? 0 : 1;
+    const lethal = dmg >= target.currentDef;
+    return {
+      badge: shellReady ? '0 (Casca)' : lethal ? '-1 KO!' : '-1 DEF',
+      detail: shellReady ? 'Casca Ancestral bloqueia 1 dano' : 'Chuva de Cinzas em área',
+      tone: shellReady ? 'shield' : 'damage',
+      lethal,
+      mitigated: shellReady
+    };
+  }
+
+  if (targetSide === 'player' && handCard.spellEffect === 'buff_attack_2') {
+    return {
+      badge: '+2 ATQ',
+      detail: 'Temporário neste turno',
+      tone: 'buff'
+    };
+  }
+
+  if (targetSide === 'player' && handCard.spellEffect === 'heal_creature_3') {
+    const willHeal = Math.min(3, target.damageTaken);
+    return {
+      badge: willHeal > 0 ? `+${willHeal} DEF` : 'DEF cheia',
+      detail: willHeal > 0 ? `Restaura ${willHeal} de dano` : 'Nenhum dano a curar',
+      tone: willHeal > 0 ? 'heal' : 'shield'
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Full breakdown of active buffs, relics, evolution lineage, damage taken,
+ * and live talent state for the CardSpotlight inspector.
+ */
+export function describeCreatureStatuses(
+  creature: FilteredBoardCreature,
+  opposingCreature?: FilteredBoardCreature | null
+): CreatureStatusSummary {
+  const def = CARD_MAP[creature.cardId];
+  const attackBase = def?.attack ?? creature.baseAttack;
+  const defBase = def?.defense ?? creature.maxDef;
+  const attackPerm = creature.permanentAttackBonus;
+  const attackTemp = creature.tempAttackBonus;
+  const attackTotal = getEffectiveAtk(creature);
+  const defPerm = creature.permanentDefBonus;
+  const defTemp = creature.tempDefBonus;
+  const defMax = creature.maxDef;
+  const defCurrent = creature.currentDef;
+  const damageTaken = creature.damageTaken;
+  const isAttackBuffed = attackTotal > attackBase;
+  const isDefBuffed = defMax > defBase;
+  const isWounded = damageTaken > 0;
+  const hasEvolved = creature.evolutionHistory.length > 1;
+  const shieldReady = def?.talent === 'obsidian_shell' && !creature.shellUsedThisTurn;
+
+  const evolutionChain = creature.evolutionHistory.map((id) => {
+    const cd = CARD_MAP[id];
+    return { id, name: cd?.name ?? id, stage: cd?.stage };
+  });
+
+  const relicDetails = creature.relics.map((id) => {
+    const cd = CARD_MAP[id];
+    return {
+      id,
+      name: cd?.name ?? id,
+      summary: getRelicEffectSummary(cd)
+    };
+  });
+
+  const badges: StatusBadge[] = [];
+  if (hasEvolved) {
+    badges.push({ label: `Evoluído (Est. ${'I'.repeat(def?.stage ?? 2)})`, tone: 'evolve' });
+  }
+  if (attackPerm > 0) {
+    badges.push({ label: `+${attackPerm} ATQ perm.`, tone: 'buff' });
+  }
+  if (attackTemp > 0) {
+    badges.push({ label: `+${attackTemp} ATQ turno`, tone: 'temp' });
+  }
+  if (defPerm > 0) {
+    badges.push({ label: `+${defPerm} DEF perm.`, tone: 'buff' });
+  }
+  if (defTemp > 0) {
+    badges.push({ label: `+${defTemp} DEF turno`, tone: 'temp' });
+  }
+  if (isWounded) {
+    badges.push({ label: `Ferido (-${damageTaken})`, tone: 'debuff' });
+  }
+  if (def?.talent === 'obsidian_shell') {
+    badges.push({
+      label: shieldReady ? 'Casca pronta (-1 dmg)' : 'Casca já usada neste turno',
+      tone: shieldReady ? 'shield' : 'neutral'
+    });
+  }
+  if (creature.evolvedThisTurn) {
+    badges.push({ label: 'Evoluiu neste turno', tone: 'evolve' });
+  } else if ((def?.evolutions?.length ?? 0) > 0 && creature.turnsOnBoard === 0) {
+    badges.push({ label: 'Evolui no próximo turno', tone: 'neutral' });
+  } else if ((def?.evolutions?.length ?? 0) > 0 && creature.turnsOnBoard >= 1) {
+    badges.push({ label: 'Pronta p/ evoluir', tone: 'evolve' });
+  }
+  if (creature.hasAttackedThisTurn) {
+    badges.push({ label: 'Já atacou neste turno', tone: 'neutral' });
+  }
+
+  let talentNote: string | undefined;
+  if (def?.talent === 'ember_instinct') {
+    talentNote =
+      opposingCreature && opposingCreature.damageTaken > 0
+        ? 'Ativo agora! +1 ATQ contra alvo ferido.'
+        : 'Inativo: alvo precisa já ter recebido dano.';
+  } else if (def?.talent === 'abyssal_strike') {
+    talentNote =
+      opposingCreature && opposingCreature.damageTaken === 0
+        ? 'Ativo agora! +1 ATQ contra alvo intacto.'
+        : opposingCreature
+          ? 'Inativo: o alvo já está ferido.'
+          : 'Ativo contra criaturas com DEF cheia.';
+  } else if (def?.talent === 'blazing_tempo') {
+    talentNote = !opposingCreature
+      ? 'Ativo agora! +1 ATQ direto no Núcleo.'
+      : 'Ativa quando a rota inimiga estiver livre.';
+  } else if (def?.talent === 'solar_surge') {
+    talentNote = 'Sempre ativo: +1 dano extra ao Núcleo ao atacar.';
+  } else if (def?.talent === 'tide_recovery') {
+    talentNote = isWounded
+      ? 'Vai curar 1 DEF no início do próximo turno do dono.'
+      : 'DEF cheia — cura 1 automaticamente ao se ferir.';
+  } else if (def?.talent === 'cinder_fury') {
+    talentNote = 'Ao abater uma criatura, ganha +1 ATQ permanente.';
+  }
+
+  return {
+    attackBase,
+    attackPerm,
+    attackTemp,
+    attackTotal,
+    defBase,
+    defPerm,
+    defTemp,
+    defMax,
+    defCurrent,
+    damageTaken,
+    isAttackBuffed,
+    isDefBuffed,
+    isWounded,
+    hasEvolved,
+    shieldReady,
+    evolutionChain,
+    relicDetails,
+    badges,
+    talentNote
+  };
+}
+
+/**
+ * Returns the attacking card when an event is an attack and the card has an MP4 animation.
+ * Matches attacker name prefix first and longest name first so evolved forms like
+ * "Ignis Draconar" never fall back to "Ignis".
+ */
+export function matchAttackVideoCard(
+  ev: FilteredLogEvent,
+  catalog: CardDef[]
+): CardDef | undefined {
+  if (ev.kind !== 'attack') return undefined;
+  const text = ev.text.toLowerCase();
+  const candidates = catalog
+    .filter((c) => Boolean(c.videoPath))
+    .sort((a, b) => b.name.length - a.name.length);
+  return (
+    candidates.find((c) => text.startsWith(`${c.name.toLowerCase()} `)) ??
+    candidates.find((c) => text.includes(c.name.toLowerCase()))
+  );
+}
+
+/**
+ * Converts a FilteredLogEvent (from online server snapshots) into a stylized callout banner.
+ */
+export function calloutFromLogEvent(
+  ev: FilteredLogEvent,
+  extra?: { card?: CardDef; targetCard?: CardDef; cardRole?: string; targetRole?: string; effects?: string[] }
+): Omit<ActionCallout, 'id'> | null {
+  if (ev.kind === 'phase') return null;
+  const text = ev.text.toLowerCase();
+  const sortedCatalog = Object.values(CARD_MAP).sort((a, b) => b.name.length - a.name.length);
+  const matchedCard = extra?.card ?? sortedCatalog.find((c) => text.includes(c.name.toLowerCase()));
+  const matchedTarget =
+    extra?.targetCard ??
+    (matchedCard
+      ? sortedCatalog.find((c) => c.id !== matchedCard.id && text.includes(c.name.toLowerCase()))
+      : undefined);
+
+  const tagMap: Record<FilteredLogEvent['kind'], string> = {
+    summon: 'Invocação',
+    evolve: 'Evolução',
+    attack: 'Combate',
+    damage: 'Dano',
+    heal: 'Recuperação',
+    spell: 'Magia',
+    relic: 'Relíquia',
+    destroy: 'Abate',
+    draw: 'Compra',
+    buff: 'Fortalecimento',
+    phase: 'Turno',
+    win: 'Fim'
+  };
+  const toneMap: Record<FilteredLogEvent['kind'], CalloutTone> = {
+    summon: 'summon',
+    evolve: 'evolve',
+    attack: 'damage',
+    damage: 'damage',
+    heal: 'heal',
+    spell: 'spell',
+    relic: 'relic',
+    destroy: 'destroy',
+    draw: 'buff',
+    buff: 'buff',
+    phase: 'summon',
+    win: 'evolve'
+  };
+  const unitSuffix = ev.targetSlot === 'core' ? ' Vida' : ev.kind === 'heal' ? ' DEF' : '';
+  return {
+    tone: toneMap[ev.kind],
+    card: matchedCard,
+    cardRole: extra?.cardRole,
+    targetCard: matchedTarget,
+    targetRole: extra?.targetRole,
+    tag: tagMap[ev.kind],
+    title: matchedTarget && matchedCard ? `${matchedCard.name} → ${matchedTarget.name}` : matchedCard?.name ?? tagMap[ev.kind],
+    detail: ev.text,
+    effects: extra?.effects,
+    delta:
+      ev.amount !== undefined
+        ? ev.kind === 'heal'
+          ? `+${ev.amount}${unitSuffix}`
+          : ev.kind === 'buff'
+            ? `+${ev.amount} ATQ`
+            : `-${ev.amount}${unitSuffix}`
+        : undefined
+  };
+}
