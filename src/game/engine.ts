@@ -1453,7 +1453,7 @@ function computeInicianteAction(state: GameState): AiActionStep {
       }
     }
 
-    // Forgiving evolution: only evolves when holding at least 1 extra energy
+    // Gentle evolution: evolves straightforwardly when holding at least 1 extra energy
     for (let slot = 0; slot < BOARD_SLOTS; slot++) {
       const check = canEvolveCreature(state, 'ai', slot);
       if (!check.allowed) continue;
@@ -1463,7 +1463,19 @@ function computeInicianteAction(state: GameState): AiActionStep {
       }
     }
 
-    // Simple healing spell if wounded
+    // Equip affordable relics onto the first available ally so relics aren't left rotting in hand
+    const occupiedSlots = [0, 1, 2].filter((s) => ai.board[s] !== null);
+    if (occupiedSlots.length > 0) {
+      const relicIdx = ai.hand.findIndex((id) => {
+        const c = CARD_MAP[id];
+        return c?.category === 'relic' && c.cost <= ai.energy;
+      });
+      if (relicIdx >= 0) {
+        return { type: 'relic', handIndex: relicIdx, slot: occupiedSlots[0] };
+      }
+    }
+
+    // Basic spell casting (simple heuristics, no optimal target scoring)
     for (let i = 0; i < ai.hand.length; i++) {
       const c = CARD_MAP[ai.hand[i]];
       if (!c || c.category !== 'spell' || c.cost > ai.energy) continue;
@@ -1471,23 +1483,34 @@ function computeInicianteAction(state: GameState): AiActionStep {
         const wounded = ai.board.findIndex((b) => b !== null && b.damageTaken >= 2);
         if (wounded >= 0) return { type: 'spell', handIndex: i, targetSlot: wounded };
       }
-      if (c.spellEffect === 'tide_shield_2' && ai.coreHp <= 12) {
+      if (c.spellEffect === 'tide_shield_2' && ai.coreHp <= 18) {
+        return { type: 'spell', handIndex: i };
+      }
+      if (c.spellEffect === 'aoe_ember_1' && player.board.filter(Boolean).length >= 2) {
+        return { type: 'spell', handIndex: i };
+      }
+      if (c.spellEffect === 'direct_damage_2') {
+        const target = player.board.findIndex((b) => b !== null);
+        if (target >= 0 || player.coreHp < player.maxCoreHp || ai.energy >= c.cost) {
+          return { type: 'spell', handIndex: i, targetSlot: target >= 0 ? target : undefined };
+        }
+      }
+      if (c.spellEffect === 'cleanse_and_draw' && ai.hand.length <= 3) {
         return { type: 'spell', handIndex: i };
       }
     }
+
+    // Never freeze on an empty board with only spells/relics in hand
+    const cycle = pickStuckHandCycleAction(ai);
+    if (cycle) return cycle;
   }
 
-  // Only attacks open lanes, revealed killing strikes, or unknown face-down targets when strong enough (>= 3 ATK)
+  // Always attack with ready creatures: there is zero retaliation damage on your own turn
   for (let slot = 0; slot < BOARD_SLOTS; slot++) {
     const c = ai.board[slot];
     if (!c || c.hasAttackedThisTurn) continue;
-    const enemy = player.board[slot];
-    if (!enemy) return { type: 'attack', slot, targetSlot: slot };
-    const dmg = estimateAttackDamage(c, enemy);
-    const estDef = enemy.revealed ? getCreatureCurrentDef(enemy) : 3;
-    if (dmg >= estDef) {
-      return { type: 'attack', slot, targetSlot: slot };
-    }
+    const resolvedTarget = resolvePrimaryTargetSlot(player.board, slot);
+    return { type: 'attack', slot, targetSlot: resolvedTarget ?? slot };
   }
   return { type: 'end' };
 }
@@ -1543,7 +1566,8 @@ function computeIntermediarioAction(state: GameState): AiActionStep {
       const c = CARD_MAP[ai.hand[i]];
       if (!c || c.category !== 'spell' || c.cost > ai.energy) continue;
       if (c.spellEffect === 'direct_damage_2') {
-        const target = player.board.findIndex((b) => b !== null);
+        const killable = player.board.findIndex((b) => b !== null && b.revealed && getCreatureCurrentDef(b) <= 2);
+        const target = killable >= 0 ? killable : player.board.findIndex((b) => b !== null);
         return { type: 'spell', handIndex: i, targetSlot: target >= 0 ? target : undefined };
       }
       if (c.spellEffect === 'aoe_ember_1' && player.board.filter(Boolean).length >= 2) {
@@ -1560,7 +1584,12 @@ function computeIntermediarioAction(state: GameState): AiActionStep {
         return { type: 'spell', handIndex: i };
       }
       if (c.spellEffect === 'buff_attack_2' && occupiedSlots.length > 0) {
-        return { type: 'spell', handIndex: i, targetSlot: occupiedSlots[0] };
+        const readySlot =
+          occupiedSlots.find((s) => !ai.board[s]!.hasAttackedThisTurn && player.board[s] === null) ??
+          occupiedSlots.find((s) => !ai.board[s]!.hasAttackedThisTurn);
+        if (readySlot !== undefined) {
+          return { type: 'spell', handIndex: i, targetSlot: readySlot };
+        }
       }
     }
 
@@ -1659,18 +1688,27 @@ function findImmediateLethalAction(state: GameState): AiActionStep | null {
         return { type: 'spell', handIndex: burnIdx };
       }
     }
-    // Check direct_damage_2 to clear a revealed lethal blocker
+    // Check direct_damage_2 to clear a single revealed lethal blocker so all ready allies hit Core
     const burnIdx = ai.hand.findIndex((id) => {
       const c = CARD_MAP[id];
       return c?.category === 'spell' && c.spellEffect === 'direct_damage_2' && c.cost <= ai.energy;
     });
     if (burnIdx >= 0) {
-      for (let s = 0; s < BOARD_SLOTS; s++) {
-        const ally = ai.board[s];
-        const enemy = player.board[s];
-        if (!ally || ally.hasAttackedThisTurn || !enemy || !enemy.revealed) continue;
-        if (getCreatureCurrentDef(enemy) <= 2 && boardCoreDmg + estimateAttackDamage(ally, null) >= player.coreHp) {
-          return { type: 'spell', handIndex: burnIdx, targetSlot: s };
+      const enemySlots = [0, 1, 2].filter((s) => player.board[s] !== null);
+      if (enemySlots.length === 1) {
+        const blockerSlot = enemySlots[0];
+        const enemy = player.board[blockerSlot]!;
+        if (enemy.revealed && getCreatureCurrentDef(enemy) <= 2) {
+          let totalReadyCoreDmg = 0;
+          for (let s = 0; s < BOARD_SLOTS; s++) {
+            const ally = ai.board[s];
+            if (ally && !ally.hasAttackedThisTurn) {
+              totalReadyCoreDmg += estimateAttackDamage(ally, null);
+            }
+          }
+          if (totalReadyCoreDmg >= player.coreHp) {
+            return { type: 'spell', handIndex: burnIdx, targetSlot: blockerSlot };
+          }
         }
       }
     }
@@ -1895,13 +1933,20 @@ function computeMestreAction(state: GameState): AiActionStep {
         }
       } else if (card.category === 'spell') {
         if (card.spellEffect === 'aoe_ember_1') {
-          const enemies = player.board.filter((b): b is BoardCreature => b !== null);
-          if (enemies.length > 0) {
-            const kills = enemies.filter((e) => e.revealed && getCreatureCurrentDef(e) <= 1).length;
-            const instinctEnablers = enemies.filter(
-              (e, idx) => (!e.revealed || e.damageTaken === 0) && ai.board[idx] && CARD_MAP[ai.board[idx]!.cardId]?.talent === 'ember_instinct'
-            ).length;
-            const score = enemies.length * 3.2 + kills * 5.5 + instinctEnablers * 2.8;
+          let enemyCount = 0;
+          let kills = 0;
+          let instinctEnablers = 0;
+          for (let s = 0; s < BOARD_SLOTS; s++) {
+            const e = player.board[s];
+            if (!e) continue;
+            enemyCount += 1;
+            if (e.revealed && getCreatureCurrentDef(e) <= 1) kills += 1;
+            if ((!e.revealed || e.damageTaken === 0) && ai.board[s] && CARD_MAP[ai.board[s]!.cardId]?.talent === 'ember_instinct') {
+              instinctEnablers += 1;
+            }
+          }
+          if (enemyCount > 0) {
+            const score = enemyCount * 3.2 + kills * 5.5 + instinctEnablers * 2.8;
             candidates.push({ action: { type: 'spell', handIndex }, score });
           }
         } else if (card.spellEffect === 'direct_damage_2') {

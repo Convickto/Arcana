@@ -796,3 +796,67 @@ test('Bot AI does not snoop stats/elements of unrevealed player cards when picki
   assert.equal(action.targetSlot, 2);
 });
 
+test('AI regression: Beginner attacks without stalling, equips relics, cycles dead hands; lethal & buff targeting fixed', () => {
+  // 1. Beginner attacks even a face-down defender with 1 ATK (zero retaliation on own turn)
+  let s1 = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  s1.activeSide = 'ai';
+  s1.phase = 'summon';
+  s1.players.ai.energy = 0;
+  s1.players.ai.hand = [];
+  s1.players.ai.board = [makeTestCreature('nympha_001', 0, { revealed: false, baseAttack: 1 }), null, null];
+  s1.players.player.board = [makeTestCreature('ignis_001', 0, { revealed: false }), null, null];
+  const atkAction = computeNextAiAction(s1, 'iniciante');
+  assert.equal(atkAction.type, 'attack');
+  assert.equal(atkAction.slot, 0);
+
+  // 2. Beginner equips playable relic instead of wasting it
+  let s2 = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  s2.activeSide = 'ai';
+  s2.phase = 'summon';
+  s2.players.ai.energy = 2;
+  s2.players.ai.hand = ['relic_001'];
+  s2.players.ai.board = [makeTestCreature('nympha_001', 0, { revealed: true }), null, null];
+  assert.equal(computeNextAiAction(s2, 'iniciante').type, 'relic');
+
+  // 3. Beginner cycles stuck hand on empty board
+  let s3 = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  s3.activeSide = 'ai';
+  s3.phase = 'summon';
+  s3.players.ai.energy = 3;
+  s3.players.ai.hand = ['relic_001', 'spell_003'];
+  s3.players.ai.board = [null, null, null];
+  const cycle = computeNextAiAction(s3, 'iniciante');
+  assert.ok(cycle.type === 'swap' || cycle.type === 'discard');
+
+  // 4. Intermediate never wastes buff_attack_2 on a creature that already attacked
+  let s4 = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  s4.activeSide = 'ai';
+  s4.phase = 'summon';
+  s4.players.ai.energy = 2;
+  s4.players.ai.hand = ['spell_003'];
+  const c0 = makeTestCreature('nympha_001', 0);
+  c0.hasAttackedThisTurn = true;
+  const c1 = makeTestCreature('ignis_001', 1);
+  c1.hasAttackedThisTurn = false;
+  s4.players.ai.board = [c0, c1, null];
+  const interAction = computeNextAiAction(s4, 'intermediario');
+  assert.equal(interAction.type, 'spell');
+  assert.equal(interAction.targetSlot, 1);
+
+  // 5. Master/Advanced spot multi-ally lethal by clearing a single revealed <=2 HP blocker
+  let s5 = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  s5.activeSide = 'ai';
+  s5.phase = 'summon';
+  s5.players.player.coreHp = 6;
+  s5.players.player.board = [makeTestCreature('ignis_001', 0, { maxDef: 2, currentDef: 2, revealed: true }), null, null];
+  s5.players.ai.energy = 2;
+  s5.players.ai.hand = ['spell_001']; // direct_damage_2
+  s5.players.ai.board = [
+    makeTestCreature('ignis_001', 0, { baseAttack: 3, revealed: true }),
+    makeTestCreature('nympha_001', 1, { baseAttack: 3, revealed: true }),
+    null
+  ];
+  const lethalMestre = computeNextAiAction(s5, 'mestre');
+  assert.equal(lethalMestre.type, 'spell');
+  assert.equal(lethalMestre.targetSlot, 0);
+});

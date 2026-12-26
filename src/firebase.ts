@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, onAuthStateChanged } from 'firebase/auth';
 import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -9,7 +9,7 @@ export const db = initializeFirestore(
   {
     experimentalForceLongPolling: true,
     experimentalLongPollingOptions: {
-      timeoutSeconds: 20
+      timeoutSeconds: 15
     }
   },
   firebaseConfig.firestoreDatabaseId
@@ -70,10 +70,13 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let connectionChecked = false;
+
 async function testConnection(): Promise<void> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return;
-  }
+  if (connectionChecked) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  connectionChecked = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -85,4 +88,10 @@ async function testConnection(): Promise<void> {
   }
 }
 
-void testConnection();
+// Probe Firestore only after a user signs in so unauthenticated title-screen visits
+// on slow/mobile networks never open an unnecessary Listen stream or trip the 10s offline watchdog.
+onAuthStateChanged(auth, (user) => {
+  if (user) {
+    void testConnection();
+  }
+});
