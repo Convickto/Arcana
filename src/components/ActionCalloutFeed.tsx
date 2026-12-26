@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef } from 'react';
 import { ArrowRight, Flame, Heart, Shield, Sparkles, Swords, Zap } from 'lucide-react';
+import { HERO_ART } from '../data/cards';
 import type { ActionCallout, CalloutTone } from '../game/combatPreview';
 import { CardArt } from './CardArt';
 
@@ -158,7 +159,22 @@ export const ActionCalloutFeed = memo(function ActionCalloutFeed({ callout, supp
 
         {/* Linked acting card + optional defending/reacting card */}
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {callout.card ? (
+          {callout.showCardBack ? (
+            <div className="flex flex-col items-center gap-0.5">
+              <div className={`h-12 w-12 sm:h-15 sm:w-15 overflow-hidden rounded-xl border ${st.border} bg-[#090C12] shadow-lg`}>
+                <img
+                  src={HERO_ART.cardBack}
+                  alt="Carta oculta"
+                  className="h-full w-full object-cover object-center"
+                />
+              </div>
+              {callout.cardRole && (
+                <span className="max-w-[64px] truncate rounded bg-[#090C12]/90 px-1 py-0.5 text-[8.5px] font-semibold uppercase tracking-wider text-[#E6DFD2] border border-white/10">
+                  {callout.cardRole}
+                </span>
+              )}
+            </div>
+          ) : callout.card ? (
             <div className="flex flex-col items-center gap-0.5">
               <div className={`h-12 w-12 sm:h-15 sm:w-15 overflow-hidden rounded-xl border ${st.border} bg-[#090C12] shadow-lg`}>
                 <CardArt card={callout.card} className="h-full w-full" />
@@ -175,7 +191,7 @@ export const ActionCalloutFeed = memo(function ActionCalloutFeed({ callout, supp
             </div>
           )}
 
-          {callout.targetCard && (
+          {(callout.targetCard || callout.showTargetCardBack) && (
             <>
               <div className="flex flex-col items-center justify-center px-0.5">
                 {isDefenseReaction ? (
@@ -190,7 +206,15 @@ export const ActionCalloutFeed = memo(function ActionCalloutFeed({ callout, supp
                     isDefenseReaction ? 'border-[#89CDE2]/80' : 'border-white/25'
                   } bg-[#090C12] shadow-lg`}
                 >
-                  <CardArt card={callout.targetCard} className="h-full w-full" />
+                  {callout.showTargetCardBack || !callout.targetCard ? (
+                    <img
+                      src={HERO_ART.cardBack}
+                      alt="Carta oculta"
+                      className="h-full w-full object-cover object-center"
+                    />
+                  ) : (
+                    <CardArt card={callout.targetCard} className="h-full w-full" />
+                  )}
                 </div>
                 {callout.targetRole && (
                   <span

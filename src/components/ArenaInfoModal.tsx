@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { BookOpen, Layers, Trash2, X } from 'lucide-react';
-import { CARD_MAP, type CardDef } from '../data/cards';
+import { CARD_MAP, HERO_ART, type CardDef } from '../data/cards';
 import { ELEMENT_MATRIX, ELEMENT_ORDER, ELEMENTS } from '../data/elements';
 import type { FilteredGameView } from '../shared/protocol';
 
@@ -251,28 +251,41 @@ export function ArenaInfoModal({
             <div className="space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="rounded-xl border border-white/10 bg-[#141A26] p-3 space-y-1">
-                  <div className="font-semibold text-[#F4D38B]">Vida do Núcleo vs. Defesa das Criaturas</div>
+                  <div className="font-semibold text-[#F4D38B]">Ataque, Defesa & Núcleo</div>
                   <p className="text-[#CFC8BB] leading-relaxed">
-                    Cada jogador tem <strong>30 de Vida (HP)</strong> no Núcleo; criaturas em campo têm <strong>Ataque (ATQ)</strong> e <strong>Defesa (DEF)</strong>. Com a rota livre, o golpe acerta a Vida do Núcleo. Se houver inimigas, acerta 100% na DEF da frente e 50% (mín. 1) nas demais em sequência — Estágios III causam 100% em todas. Sem contra-ataque no seu turno.
+                    Cada turno alterna <strong>quem ataca</strong> e <strong>quem defende</strong>: no seu turno de ataque você não sofre dano das defensoras, e vice-versa. Defensoras em campo protegem o Núcleo — o golpe só atinge a <strong>Vida do Núcleo (30 HP)</strong> quando não houver inimigas em pé.
                   </p>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-[#141A26] p-3 space-y-1">
-                  <div className="font-semibold text-[#F4D38B]">Energia & Turnos</div>
+                  <div className="font-semibold text-[#F4D38B]">1º Turno & Energia</div>
                   <p className="text-[#CFC8BB] leading-relaxed">
-                    A Energia sobe automaticamente até 10 (ambos iniciam o 1º turno com 2 Energia; quem joga em 2º compra 1 carta extra). Ao encerrar, criaturas livres atacam da esquerda para a direita.
+                    O lado defensor inicia o 1º turno já com 1 criatura posicionada para defesa (usando parte da energia inicial), garantindo duelo justo sem dano gratuito ao Núcleo nem energia acumulada. Energia sobe até 10 por turno.
                   </p>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-[#141A26] p-3 space-y-1">
-                  <div className="font-semibold text-[#F4D38B]">Evolução Direta</div>
+                  <div className="font-semibold text-[#F4D38B]">Mão de {view.handSize} Cartas & Descarte/Troca</div>
                   <p className="text-[#CFC8BB] leading-relaxed">
-                    Estágios II (5 Energia) e III (7 Energia) ficam fora do deck. Uma criatura pode evoluir 1× por turno após permanecer 1 turno em campo, preservando dano absoluto e relíquias.
+                    No início de cada turno sua mão é completada até <strong>{view.handSize} cartas</strong>. Ao selecionar uma carta na mão você pode <strong>Jogar</strong> (custo da carta), <strong>Descartar (1 Energia)</strong> ou <strong>Trocar (2 Energia)</strong> para não travar com magias e relíquias.
                   </p>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-[#141A26] p-3 space-y-1">
-                  <div className="font-semibold text-[#F4D38B]">Mão & Fadiga</div>
+                  <div className="font-semibold text-[#F4D38B]">Evolução Direta & Fadiga</div>
                   <p className="text-[#CFC8BB] leading-relaxed">
-                    Limite de 7 cartas na mão (excedentes vão para o descarte). Com o deck vazio, cada compra faltante causa 1 de dano ao próprio Núcleo.
+                    Estágios II (5 Energia) e III (7 Energia) ficam fora do deck e evoluem após 1 turno em campo, preservando dano e relíquias. Com o grimório vazio, cada compra faltante causa 1 de dano ao próprio Núcleo.
                   </p>
+                </div>
+                <div className="sm:col-span-2 flex items-center gap-3 rounded-xl border border-[#D4A359]/30 bg-[#141A26] p-3">
+                  <img
+                    src={HERO_ART.cardBack}
+                    alt="Verso das cartas ARCANA"
+                    className="h-14 w-20 shrink-0 rounded-md border border-[#D4A359]/50 object-cover object-center"
+                  />
+                  <div className="space-y-1 min-w-0">
+                    <div className="font-semibold text-[#F4D38B]">Cartas Ocultas (Efeito Surpresa)</div>
+                    <p className="text-[#CFC8BB] leading-relaxed">
+                      Toda criatura recém-posicionada entra virada para baixo para o oponente, mantendo identidade, atributos e passivas ocultos. Ela só é revelada no exato momento em que ataca, defende um golpe, sofre magia ou evolui.
+                    </p>
+                  </div>
                 </div>
               </div>
 

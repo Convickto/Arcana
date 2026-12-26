@@ -63,6 +63,7 @@ export const HERO_ART = {
   titleBg: '/src/assets/images/arcana_cover_desktop_1797857596123.jpg',
   titleBgMobile: '/src/assets/images/arcana_cover_mobile_1797857593617.jpg',
   arenaTable: '/src/assets/images/arena_table_1797829000854.jpg',
+  cardBack: '/assets/aistudio/1798270474340_132f0714.jpg',
   ignisBase: '/assets/aistudio/ignis_001_903bc512.jpeg',
   ignisApex: '/assets/aistudio/ignis_009_ff03e41c.jpeg',
   nymphaBase: '/assets/aistudio/nympha_001_4a7933c6.jpeg',

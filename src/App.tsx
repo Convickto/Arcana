@@ -13,7 +13,8 @@ import {
   resolveEffectiveDifficulty,
   type BotDifficulty,
   type DifficultySetting,
-  type FilteredGameView
+  type FilteredGameView,
+  type HandSizeOption
 } from './shared/protocol';
 import type { OnlineMatchClient } from './game/onlineClient';
 import { TitleScreen, type AppScreen } from './components/TitleScreen';
@@ -119,6 +120,10 @@ export default function App() {
     setProgress((prev) => ({ ...prev, animationSpeed }));
   }, []);
 
+  const handleUpdateHandSize = useCallback((handSize: HandSizeOption) => {
+    setProgress((prev) => ({ ...prev, handSize }));
+  }, []);
+
   const startLocalMatch = useCallback(
     (difficulty?: BotDifficulty, initialNotice?: string) => {
       const resolved = difficulty ?? resolveEffectiveDifficulty(progress.difficultySetting, playerLevel);
@@ -150,6 +155,8 @@ export default function App() {
           discoveredCount={progress.discoveredIds.length}
           matchesWon={progress.matchesWon}
           playerLevel={playerLevel}
+          handSize={progress.handSize}
+          onHandSizeChange={handleUpdateHandSize}
           onOpenLobby={() => setLobbyOpen(true)}
           onStartLocal={() => startLocalMatch()}
           onNavigate={setScreen}
@@ -158,6 +165,7 @@ export default function App() {
           <MatchLobbyModal
             progress={progress}
             onUpdateProfile={handleUpdateProfile}
+            onHandSizeChange={handleUpdateHandSize}
             onStartLocal={startLocalMatch}
             onStartOnline={startOnlineMatch}
             onClose={() => setLobbyOpen(false)}
@@ -180,6 +188,8 @@ export default function App() {
         aiDeckType={progress.aiDeckType}
         mode={matchConfig?.mode === 'online' ? 'online' : 'local'}
         localDifficulty={activeDifficulty}
+        handSize={progress.handSize}
+        onHandSizeChange={handleUpdateHandSize}
         initialNotice={matchConfig?.mode === 'local' ? matchConfig.initialNotice : undefined}
         onlineClient={matchConfig?.mode === 'online' ? matchConfig.client : undefined}
         initialOnlineView={matchConfig?.mode === 'online' ? matchConfig.initialView : undefined}

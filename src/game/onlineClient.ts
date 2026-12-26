@@ -2,6 +2,7 @@ import type {
   ClientActionMessage,
   FilteredGameView,
   FilteredLogEvent,
+  HandSizeOption,
   JoinRoomPayload,
   QueueJoinPayload,
   ServerMessage
@@ -27,6 +28,7 @@ export interface JoinIdentity {
   nickname: string;
   deck: string[];
   level: number;
+  handSize?: HandSizeOption;
 }
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -104,7 +106,8 @@ export class OnlineMatchClient {
           type: 'JOIN_ROOM',
           playerId: this.identity.playerId,
           nickname: this.identity.nickname,
-          deck: this.identity.deck
+          deck: this.identity.deck,
+          handSize: this.identity.handSize
         };
         ws.send(JSON.stringify(joinPayload));
         this.startHeartbeat();
@@ -260,7 +263,8 @@ export function startMatchmaking(
         playerId: identity.playerId,
         nickname: identity.nickname,
         deck: identity.deck,
-        level: identity.level
+        level: identity.level,
+        handSize: identity.handSize
       };
       ws.send(JSON.stringify(payload));
     });

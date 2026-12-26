@@ -3,6 +3,18 @@ import { CARD_MAP } from '../data/cards';
 export type BotDifficulty = 'iniciante' | 'intermediario' | 'avancado' | 'mestre';
 export type DifficultySetting = 'auto' | BotDifficulty;
 export type Seat = 'player' | 'ai';
+export type HandSizeOption = 3 | 4 | 5;
+
+export const VALID_HAND_SIZES: HandSizeOption[] = [3, 4, 5];
+export const DEFAULT_HAND_SIZE: HandSizeOption = 4;
+export const DISCARD_CARD_COST = 1;
+export const SWAP_CARD_COST = 2;
+export const HIDDEN_CARD_ID = '__hidden__';
+
+export function normalizeHandSize(raw: unknown): HandSizeOption {
+  if (raw === 3 || raw === 4 || raw === 5) return raw;
+  return DEFAULT_HAND_SIZE;
+}
 
 export interface BotDifficultyInfo {
   id: BotDifficulty;
@@ -124,6 +136,8 @@ export interface FilteredBoardCreature {
   evolvedThisTurn: boolean;
   shellUsedThisTurn: boolean;
   evolutionHistory: string[];
+  revealed: boolean;
+  isHidden?: boolean;
 }
 
 export interface FilteredOwnPlayer {
@@ -158,7 +172,7 @@ export interface FilteredOpponentPlayer {
 
 export interface FilteredLogEvent {
   id: number;
-  kind: 'summon' | 'evolve' | 'attack' | 'damage' | 'heal' | 'spell' | 'relic' | 'destroy' | 'draw' | 'buff' | 'phase' | 'win';
+  kind: 'summon' | 'reveal' | 'evolve' | 'attack' | 'damage' | 'heal' | 'spell' | 'relic' | 'destroy' | 'draw' | 'discard' | 'buff' | 'phase' | 'win';
   side: 'me' | 'opponent';
   slot?: number;
   targetSide?: 'me' | 'opponent';
@@ -174,6 +188,7 @@ export interface FilteredLogEvent {
 export interface FilteredGameView {
   roomCode?: string;
   turn: number;
+  handSize: HandSizeOption;
   phase: 'preparation' | 'summon' | 'evolution' | 'combat' | 'end';
   status: 'playing' | 'victory' | 'defeat';
   myTurn: boolean;
@@ -192,6 +207,8 @@ export type ClientActionMessage =
   | { type: 'EVOLVE'; slot: number; targetId: string }
   | { type: 'CAST_SPELL'; handIndex: number; targetSlot?: number }
   | { type: 'EQUIP_RELIC'; handIndex: number; slot: number }
+  | { type: 'DISCARD_CARD'; handIndex: number }
+  | { type: 'SWAP_CARD'; handIndex: number }
   | { type: 'ATTACK'; slot: number; targetSlot?: number }
   | { type: 'ENTER_COMBAT' }
   | { type: 'END_TURN' }
@@ -203,6 +220,7 @@ export interface JoinRoomPayload {
   playerId: string;
   nickname: string;
   deck: string[];
+  handSize?: HandSizeOption;
 }
 
 export interface QueueJoinPayload {
@@ -211,6 +229,7 @@ export interface QueueJoinPayload {
   nickname: string;
   deck: string[];
   level: number;
+  handSize?: HandSizeOption;
 }
 
 export type ServerMessage =

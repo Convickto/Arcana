@@ -6,7 +6,9 @@ import {
   Layers,
   Music,
   Pause,
+  RefreshCw,
   ScrollText,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -27,14 +29,18 @@ import {
   computeNextAiAction,
   createInitialGameState,
   createPlayerView,
+  discardCardFromHand,
   endTurn,
   equipRelic,
   evolveCreature,
   getCreatureAttack,
   getCreatureCurrentDef,
   getCreatureMaxDef,
+  mapEventForSeat,
   resolveAttack,
   summonCreature,
+  swapCardInHand,
+  type BoardCreature,
   type ChainHit,
   type GameState,
   type Side
@@ -60,10 +66,16 @@ import {
 } from '../game/combatPreview';
 import {
   BOT_DIFFICULTY_MAP,
+  DEFAULT_HAND_SIZE,
+  DISCARD_CARD_COST,
+  HIDDEN_CARD_ID,
+  SWAP_CARD_COST,
+  VALID_HAND_SIZES,
   type BotDifficulty,
   type FilteredBoardCreature,
   type FilteredGameView,
-  type FilteredLogEvent
+  type FilteredLogEvent,
+  type HandSizeOption
 } from '../shared/protocol';
 import type { OnlineMatchClient } from '../game/onlineClient';
 import { arcanaAudio } from '../game/audio';
@@ -73,6 +85,7 @@ import { collectMatchVideoPaths, preloadVideoUrls } from '../game/videoPreload';
 import { ActionCalloutFeed } from './ActionCalloutFeed';
 import { ArenaInfoModal, type ArenaInfoTab } from './ArenaInfoModal';
 import { CardArt } from './CardArt';
+import { CardBack } from './CardBack';
 import { CardSpotlight } from './CardSpotlight';
 import { CardView } from './CardView';
 import { ParticleCanvas, type ParticleCanvasHandle } from './ParticleCanvas';
@@ -82,6 +95,8 @@ interface ArenaViewProps {
   aiDeckType: 'control' | 'aggro';
   mode?: 'local' | 'online';
   localDifficulty?: BotDifficulty;
+  handSize?: HandSizeOption;
+  onHandSizeChange?: (handSize: HandSizeOption) => void;
   initialNotice?: string;
   onlineClient?: OnlineMatchClient;
   initialOnlineView?: FilteredGameView;
@@ -210,6 +225,36 @@ function isStatDefBuffed(c: FilteredBoardCreature, def: CardDef): boolean {
   return c.maxDef > (def.defense ?? c.maxDef);
 }
 
+function toPreRevealSnapshot(c: BoardCreature): FilteredBoardCreature {
+  return {
+    instanceId: c.instanceId,
+    cardId: c.cardId,
+    slot: c.slot,
+    currentDef: getCreatureCurrentDef(c),
+    maxDef: getCreatureMaxDef(c),
+    damageTaken: c.damageTaken,
+    baseAttack: c.baseAttack,
+    tempAttackBonus: c.tempAttackBonus,
+    tempDefBonus: c.tempDefBonus,
+    permanentAttackBonus: c.permanentAttackBonus,
+    permanentDefBonus: c.permanentDefBonus,
+    relics: [...c.relics],
+    turnsOnBoard: c.turnsOnBoard,
+    hasAttackedThisTurn: c.hasAttackedThisTurn,
+    evolvedThisTurn: c.evolvedThisTurn,
+    shellUsedThisTurn: c.shellUsedThisTurn,
+    evolutionHistory: [...c.evolutionHistory],
+    revealed: true,
+    isHidden: false
+  };
+}
+
+function findCardFromEventText(text: string): CardDef | undefined {
+  const lower = text.toLowerCase();
+  const sorted = Object.values(CARD_MAP).sort((a, b) => b.name.length - a.name.length);
+  return sorted.find((c) => lower.includes(c.name.toLowerCase()));
+}
+
 const SPEED_CONFIG: Record<
   AnimationSpeed,
   {
@@ -277,6 +322,8 @@ export function ArenaView({
   aiDeckType,
   mode = 'local',
   localDifficulty = 'intermediario',
+  handSize = DEFAULT_HAND_SIZE,
+  onHandSizeChange,
   initialNotice,
   onlineClient,
   initialOnlineView,
@@ -290,7 +337,7 @@ export function ArenaView({
   const difficultyLabel = BOT_DIFFICULTY_MAP[localDifficulty].label;
   const speedCfg = SPEED_CONFIG[animationSpeed];
 
-  const [game, setGame] = useState<GameState>(() => createInitialGameState(playerDeck, aiDeck));
+  const [game, setGame] = useState<GameState>(() => createInitialGameState(playerDeck, aiDeck, Math.random, handSize));
   const [onlineView, setOnlineView] = useState<FilteredGameView | null>(initialOnlineView ?? null);
   const [turnSecondsLeft, setTurnSecondsLeft] = useState<number | null>(null);
   const [selectedHandIdx, setSelectedHandIdx] = useState<number | null>(null);
@@ -304,9 +351,9 @@ export function ArenaView({
     initialNotice ??
       (isOnline
         ? initialOnlineView?.myTurn
-          ? 'Partida online iniciada! É o seu turno.'
+          ? 'Partida online iniciada! É o seu turno de ataque.'
           : `Partida online iniciada! Aguardando ${initialOnlineView?.opponent.name ?? 'oponente'}...`
-        : `Duelo vs Bot ${difficultyLabel} — invoque cartas e toque em Encerrar Turno.`)
+        : `Duelo vs Bot ${difficultyLabel} — defensor rival já em campo. Jogue, descarte ou troque cartas e encerre o turno.`)
   );
   const [popups, setPopups] = useState<FloatingPopup[]>([]);
   const [activeCallout, setActiveCallout] = useState<ActionCallout | null>(null);
@@ -320,6 +367,7 @@ export function ArenaView({
   const [pendingDamageMap, setPendingDamageMap] = useState<Record<string, number>>({});
   const [pendingCoreDelta, setPendingCoreDelta] = useState<{ player: number; ai: number }>({ player: 0, ai: 0 });
   const [pendingKilledMap, setPendingKilledMap] = useState<Record<string, boolean>>({});
+  const [revealedOverrideMap, setRevealedOverrideMap] = useState<Record<string, FilteredBoardCreature>>({});
   const [spotlight, setSpotlight] = useState<SpotlightTarget | null>(null);
   const [autoResolving, setAutoResolving] = useState(false);
   const [choreoRunning, setChoreoRunning] = useState(false);
@@ -355,10 +403,10 @@ export function ArenaView({
   const playerCoreRef = useRef<HTMLDivElement | null>(null);
   const aiCoreRef = useRef<HTMLButtonElement | null>(null);
 
-  // Quietly preload MP4 animations for creatures on either board or in hand so attacks start instantly
+  // Quietly preload MP4 animations for revealed creatures on either board or in hand so attacks start instantly
   const boardPreloadKey = [
-    ...view.me.board.map((c) => c?.cardId ?? ''),
-    ...view.opponent.board.map((c) => c?.cardId ?? '')
+    ...view.me.board.map((c) => (c && !c.isHidden && c.cardId !== HIDDEN_CARD_ID ? c.cardId : '')),
+    ...view.opponent.board.map((c) => (c && !c.isHidden && c.cardId !== HIDDEN_CARD_ID ? c.cardId : ''))
   ].join(',');
   const handPreloadKey = view.me.hand.join(',');
   useEffect(() => {
@@ -389,6 +437,7 @@ export function ArenaView({
     setPendingDamageMap({});
     setPendingCoreDelta({ player: 0, ai: 0 });
     setPendingKilledMap({});
+    setRevealedOverrideMap({});
   }, []);
 
   const spawnImpactRing = useCallback((side: Side, slot: number | 'core', color: string, heavy = false) => {
@@ -530,7 +579,7 @@ export function ArenaView({
   }, []);
 
   const applyStepImpactFx = useCallback(
-    (step: AttackImpactStep, atkCard: CardDef | undefined) => {
+    (step: AttackImpactStep, atkCard: CardDef | undefined, revealedSnapshot?: FilteredBoardCreature) => {
       const heavy = step.killed || step.damage >= 4 || step.isDirectCore;
       const targetKey = `${step.targetSide}-${step.targetSlot}`;
       const ringColor = step.killed
@@ -553,7 +602,13 @@ export function ArenaView({
           [step.targetSide]: prev[step.targetSide] + step.damage
         }));
       } else {
-        triggerAnim(targetKey, 'animate-hit-heavy', 320);
+        if (revealedSnapshot) {
+          arcanaAudio.playFlip();
+          setRevealedOverrideMap((prev) => ({ ...prev, [targetKey]: revealedSnapshot }));
+          triggerAnim(targetKey, 'animate-flip-in', 520);
+        } else {
+          triggerAnim(targetKey, 'animate-hit-heavy', 320);
+        }
         setPendingDamageMap((prev) => ({
           ...prev,
           [targetKey]: (prev[targetKey] ?? 0) + step.damage
@@ -563,7 +618,13 @@ export function ArenaView({
         }
       }
 
-      pushPopup(step.targetSide, step.targetSlot, step.popupBadge, step.tone, step.popupDetail);
+      pushPopup(
+        step.targetSide,
+        step.targetSlot,
+        step.popupBadge,
+        step.tone,
+        revealedSnapshot ? `Revelada! ${step.popupDetail ?? ''}`.trim() : step.popupDetail
+      );
       pushCallout({
         tone: step.tone,
         card: atkCard,
@@ -720,9 +781,14 @@ export function ArenaView({
       for (let i = 0; i < steps.length; i++) {
         const step = steps[i];
         const hitTime = timeline.impactTimesMs[i] ?? 0;
+        const preTarget =
+          step.targetSide === 'ai' && typeof step.targetSlot === 'number'
+            ? prevGame.players.ai.board[step.targetSlot]
+            : null;
+        const revealedSnap = preTarget && !preTarget.revealed ? toPreRevealSnapshot(preTarget) : undefined;
         scheduleChoreoTimer(hitTime, choreoTimersRef, () => {
           if (!alive()) return;
-          applyStepImpactFx(step, atkCard);
+          applyStepImpactFx(step, atkCard, revealedSnap);
           if (i === steps.length - 1 && gainedCinderFury) {
             pushPopup(attackerSide, slot, '+1 ATQ', 'buff', 'Fúria Crescente');
           }
@@ -742,6 +808,7 @@ export function ArenaView({
       setPendingDamageMap({});
       setPendingCoreDelta({ player: 0, ai: 0 });
       setPendingKilledMap({});
+      setRevealedOverrideMap({});
       choreoBusyRef.current = false;
       setChoreoRunning(false);
       onComplete();
@@ -759,13 +826,27 @@ export function ArenaView({
       const attackerSide: Side = primaryEv.side === 'me' ? 'player' : 'ai';
       const slot = primaryEv.slot;
       const sourceBoard = attackerSide === 'player' ? view.me.board : view.opponent.board;
-      const rawAttacker = typeof slot === 'number' ? sourceBoard[slot] : null;
-      const atkCard = rawAttacker ? CARD_MAP[rawAttacker.cardId] : undefined;
+      const latestSourceBoard = attackerSide === 'player' ? latestView.me.board : latestView.opponent.board;
+      const prevAttacker = typeof slot === 'number' ? sourceBoard[slot] : null;
+      const latestAttacker = typeof slot === 'number' ? latestSourceBoard[slot] : null;
+      const resolvedAttacker =
+        prevAttacker && !prevAttacker.isHidden && prevAttacker.cardId !== HIDDEN_CARD_ID
+          ? prevAttacker
+          : latestAttacker && !latestAttacker.isHidden && latestAttacker.cardId !== HIDDEN_CARD_ID
+            ? latestAttacker
+            : prevAttacker;
+      const atkCard =
+        (resolvedAttacker && !resolvedAttacker.isHidden ? CARD_MAP[resolvedAttacker.cardId] : undefined) ??
+        findCardFromEventText(primaryEv.text);
       const allEvs = [primaryEv, ...chainEvs];
       const sourceEl = typeof slot === 'number' ? slotRefs.current[`${attackerSide}-${slot}`] : null;
 
+      if (attackerSide === 'ai' && typeof slot === 'number' && prevAttacker?.isHidden && latestAttacker && !latestAttacker.isHidden) {
+        setRevealedOverrideMap((prev) => ({ ...prev, [`ai-${slot}`]: latestAttacker }));
+      }
+
       if (
-        !rawAttacker ||
+        !resolvedAttacker ||
         !atkCard ||
         !sourceEl ||
         animationSpeed === 'instantaneo' ||
@@ -775,12 +856,18 @@ export function ArenaView({
           const ev = allEvs[i];
           const ts: Side = ev.targetSide === 'me' ? 'player' : 'ai';
           const isChain = i > 0;
-          const targetBoard = ts === 'player' ? view.me.board : view.opponent.board;
-          const targetCreature = typeof ev.targetSlot === 'number' ? targetBoard[ev.targetSlot] : null;
-          const targetCard = targetCreature ? CARD_MAP[targetCreature.cardId] : undefined;
+          const prevTargetBoard = ts === 'player' ? view.me.board : view.opponent.board;
+          const latestTargetBoard = ts === 'player' ? latestView.me.board : latestView.opponent.board;
+          const prevTargetCreature = typeof ev.targetSlot === 'number' ? prevTargetBoard[ev.targetSlot] : null;
+          const latestTargetCreature = typeof ev.targetSlot === 'number' ? latestTargetBoard[ev.targetSlot] : null;
+          const targetCard =
+            (prevTargetCreature && !prevTargetCreature.isHidden ? CARD_MAP[prevTargetCreature.cardId] : undefined) ??
+            (latestTargetCreature && !latestTargetCreature.isHidden ? CARD_MAP[latestTargetCreature.cardId] : undefined) ??
+            findCardFromEventText(ev.text);
           const hasCasca = ev.text.includes('Casca');
           const effs: string[] = [];
           if (isChain) effs.push('Ataque em sequência');
+          if (prevTargetCreature?.isHidden && targetCard) effs.push(`${targetCard.name} revelada!`);
           if (hasCasca) effs.push('Reação: Casca Ancestral (-1 dano)');
           if (ev.text.includes('Pulso Solar')) effs.push('Pulso Solar (+1 Vida Núcleo)');
           if (ev.targetSlot === 'core') {
@@ -788,14 +875,14 @@ export function ArenaView({
             burstSlot(ts, 'core', '#F2746B', 22, 'slash');
             pushPopup(ts, 'core', `-${ev.amount ?? 1} Vida`, 'damage', ev.kind === 'damage' ? 'Sequência!' : 'Ataque direto');
           } else if (typeof ev.targetSlot === 'number') {
-            triggerAnim(`${ts}-${ev.targetSlot}`, 'animate-hit', 280);
+            triggerAnim(`${ts}-${ev.targetSlot}`, prevTargetCreature?.isHidden ? 'animate-flip-in' : 'animate-hit', 360);
             burstSlot(ts, ev.targetSlot, ev.kind === 'damage' ? '#89CDE2' : '#F4C86A', 18, 'slash');
             pushPopup(ts, ev.targetSlot, `-${ev.amount ?? 1} DEF`, ev.kind === 'damage' ? 'spell' : 'damage');
           }
           const callout = calloutFromLogEvent(ev, {
             card: atkCard,
             cardRole: isChain ? 'Sequência' : 'Atacante',
-            targetCard,
+            targetCard: targetCard && targetCard.id !== atkCard?.id ? targetCard : undefined,
             targetRole: hasCasca ? 'Reação: Casca' : targetCard ? 'Defensora' : undefined,
             effects: effs.length > 0 ? effs : undefined
           });
@@ -808,6 +895,7 @@ export function ArenaView({
             });
           }
         }
+        setRevealedOverrideMap({});
         setOnlineView(latestView);
         onComplete();
         return;
@@ -859,14 +947,14 @@ export function ArenaView({
       setFlyingCard({
         sourceKey: `${attackerSide}-${slot}`,
         card: atkCard,
-        effectiveAttack: getEffectiveAtk(rawAttacker),
-        currentDef: rawAttacker.currentDef,
-        maxDef: rawAttacker.maxDef,
-        relicCount: rawAttacker.relics.length,
-        isAttackBuffed: isStatAttackBuffed(rawAttacker, atkCard),
-        isDefBuffed: isStatDefBuffed(rawAttacker, atkCard),
-        isEvolved: rawAttacker.evolutionHistory.length > 1,
-        hasShieldReady: atkCard.talent === 'obsidian_shell' && !rawAttacker.shellUsedThisTurn,
+        effectiveAttack: getEffectiveAtk(resolvedAttacker),
+        currentDef: resolvedAttacker.currentDef || (atkCard.defense ?? 1),
+        maxDef: resolvedAttacker.maxDef || (atkCard.defense ?? 1),
+        relicCount: resolvedAttacker.relics.length,
+        isAttackBuffed: isStatAttackBuffed(resolvedAttacker, atkCard),
+        isDefBuffed: isStatDefBuffed(resolvedAttacker, atkCard),
+        isEvolved: resolvedAttacker.evolutionHistory.length > 1,
+        hasShieldReady: atkCard.talent === 'obsidian_shell' && !resolvedAttacker.shellUsedThisTurn,
         rect: sourceRect,
         accentColor: ELEMENTS[atkCard.element].color
       });
@@ -886,16 +974,23 @@ export function ArenaView({
         const hitTime = timeline.impactTimesMs[i] ?? 0;
         const tsSnap: Side = ev.targetSide === 'me' ? 'player' : 'ai';
         const targetBoardSnap = tsSnap === 'player' ? view.me.board : view.opponent.board;
-        const targetCreatureSnap = typeof ev.targetSlot === 'number' ? targetBoardSnap[ev.targetSlot] : null;
-        const targetCardSnap = targetCreatureSnap ? CARD_MAP[targetCreatureSnap.cardId] : undefined;
+        const latestTargetBoardSnap = tsSnap === 'player' ? latestView.me.board : latestView.opponent.board;
+        const prevTargetSnap = typeof ev.targetSlot === 'number' ? targetBoardSnap[ev.targetSlot] : null;
+        const latestTargetSnap = typeof ev.targetSlot === 'number' ? latestTargetBoardSnap[ev.targetSlot] : null;
+        const targetCardSnap =
+          (prevTargetSnap && !prevTargetSnap.isHidden ? CARD_MAP[prevTargetSnap.cardId] : undefined) ??
+          (latestTargetSnap && !latestTargetSnap.isHidden ? CARD_MAP[latestTargetSnap.cardId] : undefined) ??
+          findCardFromEventText(ev.text);
 
         scheduleChoreoTimer(hitTime, choreoTimersRef, () => {
           if (!alive()) return;
           const isChain = i > 0;
           const amt = ev.amount ?? 1;
           const hasCasca = ev.text.includes('Casca');
+          const wasTargetHidden = Boolean(prevTargetSnap?.isHidden);
           const effs: string[] = [];
           if (isChain) effs.push('Ataque em sequência');
+          if (wasTargetHidden && targetCardSnap) effs.push(`${targetCardSnap.name} revelada!`);
           if (hasCasca) effs.push('Reação: Casca Ancestral (-1 dano)');
           if (ev.text.includes('Pulso Solar')) effs.push('Pulso Solar (+1 Vida Núcleo)');
           arcanaAudio.playDamage(amt >= 4 || ev.targetSlot === 'core');
@@ -906,17 +1001,51 @@ export function ArenaView({
             pushPopup(tsSnap, 'core', `-${amt} Vida`, isChain ? 'spell' : 'damage', isChain ? 'Sequência!' : 'Ataque direto');
             setPendingCoreDelta((prev) => ({ ...prev, [tsSnap]: prev[tsSnap] + amt }));
           } else if (typeof ev.targetSlot === 'number') {
-            triggerAnim(`${tsSnap}-${ev.targetSlot}`, 'animate-hit-heavy', 320);
+            if (wasTargetHidden && tsSnap === 'ai') {
+              arcanaAudio.playFlip();
+              const revealSnap: FilteredBoardCreature | null =
+                latestTargetSnap && !latestTargetSnap.isHidden
+                  ? { ...latestTargetSnap, currentDef: latestTargetSnap.currentDef + amt }
+                  : targetCardSnap
+                    ? {
+                        instanceId: prevTargetSnap!.instanceId,
+                        cardId: targetCardSnap.id,
+                        slot: ev.targetSlot,
+                        currentDef: targetCardSnap.defense ?? 1,
+                        maxDef: targetCardSnap.defense ?? 1,
+                        damageTaken: 0,
+                        baseAttack: targetCardSnap.attack ?? 1,
+                        tempAttackBonus: 0,
+                        tempDefBonus: 0,
+                        permanentAttackBonus: 0,
+                        permanentDefBonus: 0,
+                        relics: [],
+                        turnsOnBoard: prevTargetSnap?.turnsOnBoard ?? 0,
+                        hasAttackedThisTurn: prevTargetSnap?.hasAttackedThisTurn ?? false,
+                        evolvedThisTurn: false,
+                        shellUsedThisTurn: false,
+                        evolutionHistory: [targetCardSnap.id],
+                        revealed: true,
+                        isHidden: false
+                      }
+                    : null;
+              if (revealSnap) {
+                setRevealedOverrideMap((prev) => ({ ...prev, [`ai-${ev.targetSlot}`]: revealSnap }));
+              }
+              triggerAnim(`${tsSnap}-${ev.targetSlot}`, 'animate-flip-in', 520);
+            } else {
+              triggerAnim(`${tsSnap}-${ev.targetSlot}`, 'animate-hit-heavy', 320);
+            }
             spawnImpactRing(tsSnap, ev.targetSlot, isChain ? '#89CDE2' : '#F4C86A', amt >= 4);
             burstSlot(tsSnap, ev.targetSlot, isChain ? '#89CDE2' : '#F4C86A', 20, 'slash');
-            pushPopup(tsSnap, ev.targetSlot, `-${amt} DEF`, isChain ? 'spell' : 'damage', isChain ? 'Sequência!' : undefined);
+            pushPopup(tsSnap, ev.targetSlot, `-${amt} DEF`, isChain ? 'spell' : 'damage', wasTargetHidden ? 'Revelada!' : isChain ? 'Sequência!' : undefined);
             setPendingDamageMap((prev) => ({ ...prev, [`${tsSnap}-${ev.targetSlot}`]: (prev[`${tsSnap}-${ev.targetSlot}`] ?? 0) + amt }));
           }
 
           const c = calloutFromLogEvent(ev, {
             card: atkCard,
             cardRole: isChain ? 'Sequência' : 'Atacante',
-            targetCard: targetCardSnap,
+            targetCard: targetCardSnap && targetCardSnap.id !== atkCard.id ? targetCardSnap : undefined,
             targetRole: hasCasca ? 'Reação: Casca' : targetCardSnap ? 'Defensora' : undefined,
             effects: effs.length > 0 ? effs : undefined
           });
@@ -945,6 +1074,7 @@ export function ArenaView({
       setPendingDamageMap({});
       setPendingCoreDelta({ player: 0, ai: 0 });
       setPendingKilledMap({});
+      setRevealedOverrideMap({});
       choreoBusyRef.current = false;
       setChoreoRunning(false);
       setOnlineView(latestView);
@@ -1091,7 +1221,11 @@ export function ArenaView({
     [burstSlot, pushPopup, pushCallout]
   );
 
-  const restartMatch = useCallback(() => {
+  const restartMatch = useCallback((overrideHandSize?: unknown) => {
+    const resolvedHandSize: HandSizeOption =
+      overrideHandSize === 3 || overrideHandSize === 4 || overrideHandSize === 5
+        ? overrideHandSize
+        : handSize;
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
     if (autoResolveTimerRef.current) window.clearTimeout(autoResolveTimerRef.current);
     if (cutInTimerRef.current) window.clearTimeout(cutInTimerRef.current);
@@ -1116,10 +1250,10 @@ export function ArenaView({
     setActiveCallout(null);
     arcanaAudio.pauseBgm(false);
     arcanaAudio.playTurn();
-    setFeedback('Nova partida iniciada. Invoque cartas e encerre o turno.');
-    setGame(createInitialGameState(playerDeck, aiDeck));
+    setFeedback(`Nova partida iniciada (mão de ${resolvedHandSize} cartas). Defensor adversário já posicionado.`);
+    setGame(createInitialGameState(playerDeck, aiDeck, Math.random, resolvedHandSize));
     document.body.dataset.state = 'playing';
-  }, [playerDeck, aiDeck, clearChoreography]);
+  }, [playerDeck, aiDeck, handSize, clearChoreography]);
 
   // Mirror state machine to document.body.dataset.state & duck BGM when paused
   useEffect(() => {
@@ -1158,7 +1292,12 @@ export function ArenaView({
       if (ev.kind === 'summon' && ev.slot !== undefined) {
         triggerAnim(`${visualSide}-${ev.slot}`, 'animate-flip-in', 520);
         burstSlot(visualSide, ev.slot, '#D4A359', 20, 'burst');
-        pushPopup(visualSide, ev.slot, 'INVOCADA', 'summon');
+        pushPopup(visualSide, ev.slot, ev.side === 'opponent' ? 'OCULTA' : 'INVOCADA', 'summon');
+      } else if (ev.kind === 'reveal' && ev.slot !== undefined) {
+        arcanaAudio.playFlip();
+        triggerAnim(`${visualSide}-${ev.slot}`, 'animate-flip-in', 520);
+        burstSlot(visualSide, ev.slot, '#F4D38B', 20, 'rise');
+        pushPopup(visualSide, ev.slot, 'REVELADA!', 'evolve');
       } else if (ev.kind === 'evolve' && ev.slot !== undefined) {
         arcanaAudio.playEvolve();
         triggerHaptic('evolve');
@@ -1216,16 +1355,21 @@ export function ArenaView({
       } else if (ev.kind === 'phase') {
         arcanaAudio.playTurn();
       }
-      const slotCard =
+      const slotCreature =
         typeof ev.slot === 'number'
-          ? CARD_MAP[(ev.side === 'me' ? nextView.me.board : nextView.opponent.board)[ev.slot]?.cardId ?? '']
-          : undefined;
+          ? (ev.side === 'me' ? nextView.me.board : nextView.opponent.board)[ev.slot]
+          : null;
+      const slotCard =
+        slotCreature && !slotCreature.isHidden ? CARD_MAP[slotCreature.cardId] : undefined;
       const targetBoard = ev.targetSide === 'me' ? nextView.me.board : nextView.opponent.board;
+      const targetCreature = typeof ev.targetSlot === 'number' ? targetBoard[ev.targetSlot] : null;
       const targetSlotCard =
-        typeof ev.targetSlot === 'number' ? CARD_MAP[targetBoard[ev.targetSlot]?.cardId ?? ''] : undefined;
+        targetCreature && !targetCreature.isHidden ? CARD_MAP[targetCreature.cardId] : undefined;
       const callout = calloutFromLogEvent(ev, {
         card: slotCard,
-        targetCard: targetSlotCard
+        showCardBack: Boolean(ev.kind === 'summon' && ev.side === 'opponent'),
+        targetCard: targetSlotCard,
+        showTargetCardBack: Boolean(targetCreature?.isHidden)
       });
       if (callout) pushCallout(callout);
     },
@@ -1234,25 +1378,53 @@ export function ArenaView({
 
   const drainOnlineQueue = useCallback(() => {
     if (onlineDrainingRef.current || cutInActiveRef.current || choreoBusyRef.current || calloutActiveRef.current) return;
-    const item = onlineQueueRef.current.shift();
+    let item = onlineQueueRef.current.shift();
     if (!item) return;
+
+    // Coalesce reveal events belonging to an attack or spell batch so choreography handles them seamlessly
+    while (
+      item &&
+      item.event.kind === 'reveal' &&
+      onlineQueueRef.current.some((q) => q.event.kind === 'attack' || q.event.kind === 'spell')
+    ) {
+      if (item.event.side === 'opponent' && typeof item.event.slot === 'number') {
+        const revealedSlot = item.nextView.opponent.board[item.event.slot];
+        if (revealedSlot && !revealedSlot.isHidden) {
+          setRevealedOverrideMap((prev) => ({ ...prev, [`ai-${item!.event.slot}`]: revealedSlot }));
+          arcanaAudio.playFlip();
+          triggerAnim(`ai-${item.event.slot}`, 'animate-flip-in', 520);
+        }
+      }
+      item = onlineQueueRef.current.shift();
+    }
+    if (!item) return;
+
     const { event: ev, nextView } = item;
     const matchedVideoCard = matchAttackVideoCard(ev, CARD_CATALOG);
 
-    // Group trailing sequential `damage` events belonging to the same attack volley
+    // Group trailing sequential `damage` and `reveal` events belonging to the same attack volley
     if (ev.kind === 'attack') {
       const chainEvs: FilteredLogEvent[] = [];
       let latestView = nextView;
-      while (
-        onlineQueueRef.current.length > 0 &&
-        onlineQueueRef.current[0].event.kind === 'damage' &&
-        (onlineQueueRef.current[0].event.text.toLowerCase().includes('sequência') ||
-          onlineQueueRef.current[0].event.text.toLowerCase().includes('cadeia') ||
-          onlineQueueRef.current[0].event.text.toLowerCase().includes('pulso solar'))
-      ) {
-        const nextItem = onlineQueueRef.current.shift()!;
-        chainEvs.push(nextItem.event);
-        latestView = nextItem.nextView;
+      while (onlineQueueRef.current.length > 0) {
+        const peek = onlineQueueRef.current[0].event;
+        if (peek.kind === 'reveal') {
+          const revealItem = onlineQueueRef.current.shift()!;
+          latestView = revealItem.nextView;
+          continue;
+        }
+        if (
+          peek.kind === 'damage' &&
+          (peek.text.toLowerCase().includes('sequência') ||
+            peek.text.toLowerCase().includes('cadeia') ||
+            peek.text.toLowerCase().includes('pulso solar'))
+        ) {
+          const nextItem = onlineQueueRef.current.shift()!;
+          chainEvs.push(nextItem.event);
+          latestView = nextItem.nextView;
+          continue;
+        }
+        break;
       }
 
       onlineDrainingRef.current = true;
@@ -1273,13 +1445,15 @@ export function ArenaView({
     }
 
     if (ev.kind === 'summon') arcanaAudio.playSummon();
+    else if (ev.kind === 'reveal') arcanaAudio.playFlip();
     else if (ev.kind === 'relic') arcanaAudio.playRelic();
     else if (ev.kind === 'spell') arcanaAudio.playSpell();
+    else if (ev.kind === 'discard') arcanaAudio.playDragRelease();
     applyOnlineEventFx(ev, nextView);
     if (!calloutActiveRef.current) {
       drainOnlineQueue();
     }
-  }, [applyOnlineEventFx, runOnlineAttackChoreography, triggerCutIn]);
+  }, [applyOnlineEventFx, runOnlineAttackChoreography, triggerAnim, triggerCutIn]);
 
   // Resume online event queue automatically after each readable callout finishes
   useEffect(() => {
@@ -1433,25 +1607,23 @@ export function ArenaView({
       if (action.type === 'summon') {
         const res = summonCreature(game, 'ai', action.handIndex, action.slot);
         if (res.ok) {
-          const summoned = CARD_MAP[game.players.ai.hand[action.handIndex]];
-          const elColor = summoned ? ELEMENTS[summoned.element].color : '#89CDE2';
           const commitSummon = () => {
             triggerAnim(`ai-${action.slot}`, 'animate-flip-in', 540);
-            burstSlot('ai', action.slot, elColor, 20, 'burst');
-            if (summoned) {
-              pushPopup('ai', action.slot, `${summoned.attack}/${summoned.defense}`, 'summon', 'Invocada');
-              pushCallout({
-                tone: 'summon',
-                card: summoned,
-                cardRole: 'Invocada',
-                effects: summoned.talentName ? [`Passiva: ${summoned.talentName}`] : undefined,
-                tag: 'Invocação Inimiga',
-                title: summoned.name,
-                detail: summoned.talentName ? `${summoned.talentName}: ${summoned.talentText}` : summoned.description,
-                delta: `Pos. ${action.slot + 1}`
-              });
-            }
-            setFeedback(res.state.log[0]?.text ?? 'Adversário invocou criatura.');
+            burstSlot('ai', action.slot, '#D4A359', 20, 'burst');
+            pushPopup('ai', action.slot, 'OCULTA', 'summon', `Pos. ${action.slot + 1}`);
+            pushCallout({
+              tone: 'summon',
+              showCardBack: true,
+              cardRole: 'Oculta',
+              effects: ['Revela ao atacar, defender, sofrer magia ou evoluir'],
+              tag: 'Carta Oculta',
+              title: `${opponentLabel} posicionou uma carta`,
+              detail: `Posicionada virada para baixo na Pos. ${action.slot + 1}.`,
+              delta: `Pos. ${action.slot + 1}`
+            });
+            setFeedback(
+              res.state.log[0] ? mapEventForSeat(res.state.log[0], 'player').text : 'Adversário posicionou uma carta oculta.'
+            );
             setGame(res.state);
           };
           arcanaAudio.playSummon();
@@ -1479,7 +1651,8 @@ export function ArenaView({
       } else if (action.type === 'relic') {
         const relicCard = CARD_MAP[game.players.ai.hand[action.handIndex]];
         const targetCreature = game.players.ai.board[action.slot];
-        const targetCard = targetCreature ? CARD_MAP[targetCreature.cardId] : undefined;
+        const targetRevealed = Boolean(targetCreature?.revealed);
+        const targetCard = targetCreature && targetRevealed ? CARD_MAP[targetCreature.cardId] : undefined;
         const res = equipRelic(game, 'ai', action.handIndex, action.slot);
         if (res.ok) {
           const relicDelta = getRelicEffectSummary(relicCard);
@@ -1492,14 +1665,19 @@ export function ArenaView({
               card: relicCard,
               cardRole: 'Relíquia',
               targetCard,
-              targetRole: 'Equipada',
+              showTargetCardBack: !targetRevealed,
+              targetRole: targetRevealed ? 'Equipada' : 'Oculta',
               effects: [relicDelta],
               tag: 'Relíquia Inimiga',
-              title: `${relicCard?.name ?? 'Relíquia'} → ${targetCard?.name ?? 'Criatura'}`,
-              detail: relicCard?.description ?? `Equipada em ${targetCard?.name ?? 'criatura'}: ${relicDelta}.`,
+              title: `${relicCard?.name ?? 'Relíquia'} → ${targetCard?.name ?? 'Carta Oculta'}`,
+              detail: targetRevealed
+                ? relicCard?.description ?? `Equipada em ${targetCard?.name ?? 'criatura'}: ${relicDelta}.`
+                : `Relíquia equipada em uma carta oculta (Pos. ${action.slot + 1}): ${relicDelta}.`,
               delta: relicDelta
             });
-            setFeedback(res.state.log[0]?.text ?? 'Adversário equipou relíquia.');
+            setFeedback(
+              res.state.log[0] ? mapEventForSeat(res.state.log[0], 'player').text : 'Adversário equipou relíquia.'
+            );
             setGame(res.state);
           };
           arcanaAudio.playRelic();
@@ -1512,8 +1690,10 @@ export function ArenaView({
         const res = castSpell(game, 'ai', action.handIndex, undefined, action.targetSlot);
         if (res.ok) {
           const elColor = spellCard ? ELEMENTS[spellCard.element].color : '#7AD1E8';
+          const safeLogText = res.state.log[0] ? mapEventForSeat(res.state.log[0], 'player').text : undefined;
           const commitSpell = () => {
             let linkedTargetCard: CardDef | undefined;
+            let showTargetCardBack = false;
             let linkedTargetRole: string | undefined;
             const spellEffects: string[] = [];
 
@@ -1551,22 +1731,38 @@ export function ArenaView({
               if (cascaBlockedCount > 0) spellEffects.push('Reação: Casca Ancestral bloqueou');
             } else if (spellCard?.spellEffect === 'buff_attack_2' && action.targetSlot !== undefined) {
               const allied = game.players.ai.board[action.targetSlot];
-              linkedTargetCard = allied ? CARD_MAP[allied.cardId] : undefined;
-              linkedTargetRole = 'Fortalecida';
+              if (allied && allied.revealed) {
+                linkedTargetCard = CARD_MAP[allied.cardId];
+                linkedTargetRole = 'Fortalecida';
+              } else if (allied) {
+                showTargetCardBack = true;
+                linkedTargetRole = 'Oculta';
+              }
               spellEffects.push('+2 ATQ neste turno');
               pushPopup('ai', action.targetSlot, '+2 ATQ', 'buff', 'Neste turno');
             } else if (spellCard?.spellEffect === 'heal_creature_3' && action.targetSlot !== undefined) {
               const allied = game.players.ai.board[action.targetSlot];
-              linkedTargetCard = allied ? CARD_MAP[allied.cardId] : undefined;
-              linkedTargetRole = 'Curada';
+              if (allied && allied.revealed) {
+                linkedTargetCard = CARD_MAP[allied.cardId];
+                linkedTargetRole = 'Curada';
+              } else if (allied) {
+                showTargetCardBack = true;
+                linkedTargetRole = 'Oculta';
+              }
               spellEffects.push('Restaura até 3 DEF');
               pushPopup('ai', action.targetSlot, '+3 DEF', 'heal', 'Orvalho');
             } else if (spellCard?.spellEffect === 'tide_shield_2') {
               const protectedSlot = game.players.ai.board.findIndex((c) => c !== null);
-              linkedTargetCard = protectedSlot >= 0 ? CARD_MAP[game.players.ai.board[protectedSlot]!.cardId] : undefined;
-              linkedTargetRole = linkedTargetCard ? '+1 DEF turno' : undefined;
+              const protectedAlly = protectedSlot >= 0 ? game.players.ai.board[protectedSlot] : null;
+              if (protectedAlly && protectedAlly.revealed) {
+                linkedTargetCard = CARD_MAP[protectedAlly.cardId];
+                linkedTargetRole = '+1 DEF turno';
+              } else if (protectedAlly) {
+                showTargetCardBack = true;
+                linkedTargetRole = '+1 DEF (Oculta)';
+              }
               spellEffects.push('+2 Vida Núcleo');
-              if (linkedTargetCard) spellEffects.push('+1 DEF temporário');
+              if (protectedAlly) spellEffects.push('+1 DEF temporário');
               pushPopup('ai', 'core', '+2 Vida', 'heal', 'Muralha de Maré');
             }
             pushCallout({
@@ -1574,14 +1770,19 @@ export function ArenaView({
               card: spellCard,
               cardRole: 'Magia',
               targetCard: linkedTargetCard,
+              showTargetCardBack,
               targetRole: linkedTargetRole,
               effects: spellEffects.length > 0 ? spellEffects : undefined,
               tag: 'Magia Inimiga',
-              title: linkedTargetCard ? `${spellCard?.name ?? 'Magia'} → ${linkedTargetCard.name}` : (spellCard?.name ?? 'Magia'),
-              detail: res.state.log[0]?.text ?? spellCard?.description ?? 'Magia lançada.'
+              title: linkedTargetCard
+                ? `${spellCard?.name ?? 'Magia'} → ${linkedTargetCard.name}`
+                : showTargetCardBack
+                  ? `${spellCard?.name ?? 'Magia'} → Carta Oculta`
+                  : (spellCard?.name ?? 'Magia'),
+              detail: safeLogText ?? spellCard?.description ?? 'Magia lançada.'
             });
             burstSlot('ai', action.targetSlot ?? 1, elColor, 26, 'spell');
-            setFeedback(res.state.log[0]?.text ?? 'Adversário lançou magia.');
+            setFeedback(safeLogText ?? 'Adversário lançou magia.');
             setGame(res.state);
           };
           if (spellCard?.spellEffect === 'heal_creature_3' || spellCard?.spellEffect === 'cleanse_and_draw') {
@@ -1597,11 +1798,19 @@ export function ArenaView({
         }
       } else if (action.type === 'attack') {
         const prevSnapshot = game;
-        const attackerCard = game.players.ai.board[action.slot]
-          ? CARD_MAP[game.players.ai.board[action.slot]!.cardId]
-          : undefined;
+        const prevAttacker = game.players.ai.board[action.slot];
+        const attackerCard = prevAttacker ? CARD_MAP[prevAttacker.cardId] : undefined;
         const res = resolveAttack(game, 'ai', action.slot, action.targetSlot);
         if (res.ok) {
+          if (prevAttacker && !prevAttacker.revealed) {
+            arcanaAudio.playFlip();
+            setRevealedOverrideMap((prev) => ({
+              ...prev,
+              [`ai-${action.slot}`]: toPreRevealSnapshot(prevAttacker)
+            }));
+            triggerAnim(`ai-${action.slot}`, 'animate-flip-in', 520);
+            burstSlot('ai', action.slot, '#F4D38B', 20, 'rise');
+          }
           const commitAttack = () => {
             void runAttackChoreography('ai', action.slot, action.targetSlot, prevSnapshot, res, () => {
               setFeedback(res.state.log[0]?.text ?? 'Adversário atacou.');
@@ -1617,12 +1826,52 @@ export function ArenaView({
         } else {
           setGame(endTurn(game));
         }
+      } else if (action.type === 'discard') {
+        const discardedCard = CARD_MAP[game.players.ai.hand[action.handIndex]];
+        const res = discardCardFromHand(game, 'ai', action.handIndex);
+        if (res.ok) {
+          arcanaAudio.playDragRelease();
+          pushCallout({
+            tone: 'relic',
+            card: discardedCard,
+            cardRole: 'Descartada',
+            effects: [`-${DISCARD_CARD_COST} Energia`, 'Liberou espaço na mão'],
+            tag: 'Descarte Inimigo',
+            title: `${opponentLabel} descartou uma carta`,
+            detail: res.state.log[0]?.text ?? 'Adversário descartou uma carta da mão.',
+            delta: `-${DISCARD_CARD_COST}⚡`
+          });
+          setFeedback(res.state.log[0]?.text ?? 'Adversário descartou uma carta.');
+          setGame(res.state);
+        } else {
+          setGame(endTurn(game));
+        }
+      } else if (action.type === 'swap') {
+        const swappedCard = CARD_MAP[game.players.ai.hand[action.handIndex]];
+        const res = swapCardInHand(game, 'ai', action.handIndex);
+        if (res.ok) {
+          arcanaAudio.playFlip();
+          pushCallout({
+            tone: 'buff',
+            card: swappedCard,
+            cardRole: 'Trocada',
+            effects: [`-${SWAP_CARD_COST} Energia`, 'Comprou 1 nova carta'],
+            tag: 'Troca Inimiga',
+            title: `${opponentLabel} trocou uma carta`,
+            detail: res.state.log[0]?.text ?? 'Adversário trocou uma carta por outra do grimório.',
+            delta: `-${SWAP_CARD_COST}⚡`
+          });
+          setFeedback(res.state.log[0]?.text ?? 'Adversário trocou uma carta.');
+          setGame(res.state);
+        } else {
+          setGame(endTurn(game));
+        }
       } else {
         arcanaAudio.playTurn();
         const prevCount = game.log.length;
         const next = endTurn(game);
         playEndTurnHealFx(prevCount, next);
-        setFeedback(`Turno ${next.turn} — Invoque cartas e encerre o turno.`);
+        setFeedback(`Turno ${next.turn} — Mão completada (${next.players.player.hand.length}/${next.targetHandSize}). Jogue e encerre o turno.`);
         setGame(next);
       }
     }, Math.max(520, CALLOUT_READ_TIMING.actionCadenceMs + 240));
@@ -1700,6 +1949,117 @@ export function ArenaView({
     return { allowed: true, options: evolutionIds.map((id) => CARD_MAP[id]).filter(Boolean) };
   };
 
+  const executeCastImmediateSpell = (index: number, card: CardDef) => {
+    if (isOnline && onlineClient) {
+      onlineClient.send({ type: 'CAST_SPELL', handIndex: index });
+      setSelectedHandIdx(null);
+      return;
+    }
+    const res = castSpell(game, 'player', index);
+    if (res.ok) {
+      const commitSpell = () => {
+        if (card.spellEffect === 'cleanse_and_draw') {
+          burstSlot('player', 1, '#7FE0A1', 26, 'rise');
+          pushPopup('player', 1, '+2 CARTAS', 'buff', card.name);
+          pushCallout({
+            tone: 'buff',
+            card,
+            cardRole: 'Magia',
+            effects: ['Compra +2 cartas do grimório'],
+            tag: 'Compra',
+            title: card.name,
+            detail: 'Você comprou 2 cartas do grimório para ampliar opções de evolução e reação.',
+            delta: '+2 Cartas'
+          });
+        } else if (card.spellEffect === 'tide_shield_2') {
+          burstSlot('player', 'core', '#89CDE2', 26, 'spell');
+          pushPopup('player', 'core', '+2 Vida', 'heal', card.name);
+          const buffedSlot = game.players.player.board.findIndex((c) => c !== null);
+          const buffedCard = buffedSlot >= 0 ? CARD_MAP[game.players.player.board[buffedSlot]!.cardId] : undefined;
+          if (buffedSlot >= 0) {
+            pushPopup('player', buffedSlot, '+1 DEF', 'shield', 'Muralha (turno)');
+          }
+          pushCallout({
+            tone: 'shield',
+            card,
+            cardRole: 'Magia',
+            targetCard: buffedCard,
+            targetRole: buffedCard ? '+1 DEF turno' : undefined,
+            effects: buffedCard
+              ? ['+2 Vida no Núcleo', '+1 DEF temporário neste turno']
+              : ['+2 Vida no Núcleo'],
+            tag: 'Proteção',
+            title: buffedCard ? `${card.name} → ${buffedCard.name}` : card.name,
+            detail: buffedCard
+              ? `Seu Núcleo recuperou +2 de Vida e ${buffedCard.name} ganhou +1 DEF até o fim do turno.`
+              : 'Seu Núcleo recuperou +2 de Vida.',
+            delta: '+2 Vida'
+          });
+        } else {
+          arcanaAudio.playDamage(false);
+          burstSlot('ai', 1, '#F2746B', 30, 'spell');
+          let hitCount = 0;
+          let revealedNames: string[] = [];
+          let reactCard: CardDef | undefined;
+          let anyBlocked = false;
+          game.players.ai.board.forEach((enemy, eIdx) => {
+            if (!enemy) return;
+            hitCount += 1;
+            const ed = CARD_MAP[enemy.cardId];
+            if (!enemy.revealed && ed) {
+              revealedNames.push(ed.name);
+              triggerAnim(`ai-${eIdx}`, 'animate-flip-in', 520);
+            }
+            if (!reactCard) reactCard = ed;
+            const mitigated = ed?.talent === 'obsidian_shell' && !enemy.shellUsedThisTurn;
+            if (mitigated) {
+              anyBlocked = true;
+              reactCard = ed;
+            }
+            const died = res.state.players.ai.board[eIdx] === null;
+            pushPopup(
+              'ai',
+              eIdx,
+              mitigated ? '0 (Casca)' : died ? '-1 KO!' : '-1 DEF',
+              mitigated ? 'shield' : died ? 'destroy' : 'damage',
+              mitigated ? 'Casca bloqueou' : !enemy.revealed ? 'Revelada!' : 'Chuva de Cinzas'
+            );
+          });
+          pushCallout({
+            tone: 'spell',
+            card,
+            cardRole: 'Magia em Área',
+            targetCard: reactCard,
+            targetRole: anyBlocked ? 'Reação: Casca' : reactCard ? 'Atingida' : undefined,
+            effects: [
+              'Causa 1 de dano em cada inimiga (-1 DEF)',
+              ...(revealedNames.length > 0 ? [`Revelou: ${revealedNames.join(', ')}`] : []),
+              ...(anyBlocked ? ['Reação: Casca Ancestral bloqueou 1 dano'] : [])
+            ],
+            tag: 'Magia em Área',
+            title: card.name,
+            detail:
+              hitCount > 0
+                ? `Atingiu ${hitCount} criatura(s) inimiga(s) (-1 DEF)${revealedNames.length > 0 ? `, revelando ${revealedNames.join(', ')}` : ''}${anyBlocked ? '. Casca Ancestral bloqueou o dano no alvo protegido.' : '.'}`
+                : 'Nenhuma criatura inimiga em campo para atingir.',
+            delta: '-1 DEF'
+          });
+        }
+        setFeedback(res.state.log[0]?.text ?? `${card.name} conjurada.`);
+        setGame(res.state);
+      };
+      if (card.spellEffect === 'cleanse_and_draw') arcanaAudio.playHeal();
+      else if (card.spellEffect === 'tide_shield_2') arcanaAudio.playShield();
+      else arcanaAudio.playSpell();
+      triggerHaptic('spell');
+      setSelectedHandIdx(null);
+      commitSpell();
+    } else {
+      arcanaAudio.playError();
+      setFeedback(res.error ?? 'Não foi possível conjurar agora.');
+    }
+  };
+
   const handleHandCardClick = (index: number) => {
     if (paused || autoResolving || cutInActiveRef.current || choreoBusyRef.current || view.status !== 'playing' || !view.myTurn) return;
     if (view.phase === 'combat') {
@@ -1710,134 +2070,146 @@ export function ArenaView({
     const cardId = view.me.hand[index];
     const card = CARD_MAP[cardId];
     if (!card) return;
-    if (card.cost > view.me.energy) {
-      arcanaAudio.playError();
-      triggerHaptic('tap');
-      setFeedback(`Energia insuficiente para ${card.name} (custa ${card.cost}).`);
-      return;
-    }
-
-    // Immediate non-targeted spells
-    if (card.category === 'spell' && (card.spellEffect === 'aoe_ember_1' || card.spellEffect === 'cleanse_and_draw' || card.spellEffect === 'tide_shield_2')) {
-      if (isOnline && onlineClient) {
-        onlineClient.send({ type: 'CAST_SPELL', handIndex: index });
-        setSelectedHandIdx(null);
-        return;
-      }
-      const res = castSpell(game, 'player', index);
-      if (res.ok) {
-        const elColor = ELEMENTS[card.element].color;
-        const commitSpell = () => {
-          if (card.spellEffect === 'cleanse_and_draw') {
-            burstSlot('player', 1, '#7FE0A1', 26, 'rise');
-            pushPopup('player', 1, '+2 CARTAS', 'buff', card.name);
-            pushCallout({
-              tone: 'buff',
-              card,
-              cardRole: 'Magia',
-              effects: ['Compra +2 cartas do grimório'],
-              tag: 'Compra',
-              title: card.name,
-              detail: 'Você comprou 2 cartas do grimório para ampliar opções de evolução e reação.',
-              delta: '+2 Cartas'
-            });
-          } else if (card.spellEffect === 'tide_shield_2') {
-            burstSlot('player', 'core', '#89CDE2', 26, 'spell');
-            pushPopup('player', 'core', '+2 Vida', 'heal', card.name);
-            const buffedSlot = game.players.player.board.findIndex((c) => c !== null);
-            const buffedCard = buffedSlot >= 0 ? CARD_MAP[game.players.player.board[buffedSlot]!.cardId] : undefined;
-            if (buffedSlot >= 0) {
-              pushPopup('player', buffedSlot, '+1 DEF', 'shield', 'Muralha (turno)');
-            }
-            pushCallout({
-              tone: 'shield',
-              card,
-              cardRole: 'Magia',
-              targetCard: buffedCard,
-              targetRole: buffedCard ? '+1 DEF turno' : undefined,
-              effects: buffedCard
-                ? ['+2 Vida no Núcleo', '+1 DEF temporário neste turno']
-                : ['+2 Vida no Núcleo'],
-              tag: 'Proteção',
-              title: buffedCard ? `${card.name} → ${buffedCard.name}` : card.name,
-              detail: buffedCard
-                ? `Seu Núcleo recuperou +2 de Vida e ${buffedCard.name} ganhou +1 DEF até o fim do turno.`
-                : 'Seu Núcleo recuperou +2 de Vida.',
-              delta: '+2 Vida'
-            });
-          } else {
-            arcanaAudio.playDamage(false);
-            burstSlot('ai', 1, '#F2746B', 30, 'spell');
-            let hitCount = 0;
-            let reactCard: CardDef | undefined;
-            let anyBlocked = false;
-            game.players.ai.board.forEach((enemy, eIdx) => {
-              if (!enemy) return;
-              hitCount += 1;
-              const ed = CARD_MAP[enemy.cardId];
-              if (!reactCard) reactCard = ed;
-              const mitigated = ed?.talent === 'obsidian_shell' && !enemy.shellUsedThisTurn;
-              if (mitigated) {
-                anyBlocked = true;
-                reactCard = ed;
-              }
-              const died = res.state.players.ai.board[eIdx] === null;
-              pushPopup(
-                'ai',
-                eIdx,
-                mitigated ? '0 (Casca)' : died ? '-1 KO!' : '-1 DEF',
-                mitigated ? 'shield' : died ? 'destroy' : 'damage',
-                mitigated ? 'Casca bloqueou' : 'Chuva de Cinzas'
-              );
-            });
-            pushCallout({
-              tone: 'spell',
-              card,
-              cardRole: 'Magia em Área',
-              targetCard: reactCard,
-              targetRole: anyBlocked ? 'Reação: Casca' : reactCard ? 'Atingida' : undefined,
-              effects: [
-                'Causa 1 de dano em cada inimiga (-1 DEF)',
-                ...(anyBlocked ? ['Reação: Casca Ancestral bloqueou 1 dano'] : [])
-              ],
-              tag: 'Magia em Área',
-              title: card.name,
-              detail:
-                hitCount > 0
-                  ? `Atingiu ${hitCount} criatura(s) inimiga(s) (-1 DEF)${anyBlocked ? '. Casca Ancestral bloqueou o dano no alvo protegido.' : '.'}`
-                  : 'Nenhuma criatura inimiga em campo para atingir.',
-              delta: '-1 DEF'
-            });
-          }
-          setFeedback(res.state.log[0]?.text ?? `${card.name} conjurada.`);
-          setGame(res.state);
-        };
-        if (card.spellEffect === 'cleanse_and_draw') arcanaAudio.playHeal();
-        else if (card.spellEffect === 'tide_shield_2') arcanaAudio.playShield();
-        else arcanaAudio.playSpell();
-        triggerHaptic('spell');
-        setSelectedHandIdx(null);
-        commitSpell();
-      } else {
-        arcanaAudio.playError();
-        setFeedback(res.error ?? 'Não foi possível conjurar agora.');
-      }
-      return;
-    }
 
     if (selectedHandIdx === index) {
       arcanaAudio.playDragRelease();
       triggerHaptic('tap');
       setSelectedHandIdx(null);
       setFeedback('Seleção cancelada.');
+      return;
+    }
+
+    arcanaAudio.playSelect();
+    triggerHaptic('tap');
+    setSelectedHandIdx(index);
+
+    if (card.cost > view.me.energy) {
+      setFeedback(
+        `${card.name} custa ${card.cost}⚡ (você tem ${view.me.energy}⚡). Use Descartar (${DISCARD_CARD_COST}⚡) ou Trocar (${SWAP_CARD_COST}⚡).`
+      );
+      return;
+    }
+
+    if (card.category === 'creature') {
+      setFeedback(`Toque em uma posição livre para invocar ${card.name}, ou escolha Descartar / Trocar.`);
+    } else if (card.category === 'relic') {
+      setFeedback(`Toque em uma criatura aliada para equipar ${card.name} (${getRelicEffectSummary(card)}), ou Descarte / Troque.`);
+    } else if (card.spellEffect === 'aoe_ember_1' || card.spellEffect === 'cleanse_and_draw' || card.spellEffect === 'tide_shield_2') {
+      setFeedback(`Toque em Jogar (${card.cost}⚡) para conjurar ${card.name}, ou escolha Descartar / Trocar.`);
+    } else if (card.spellEffect === 'direct_damage_2') {
+      setFeedback(`Toque em uma criatura inimiga ou no Núcleo adversário (-2 dano), ou Descarte / Troque.`);
     } else {
-      arcanaAudio.playSelect();
+      setFeedback(`Toque em uma criatura aliada para aplicar ${card.name}, ou Descarte / Troque.`);
+    }
+  };
+
+  const handlePlaySelectedCard = () => {
+    if (selectedHandIdx === null || paused || autoResolving || cutInActiveRef.current || choreoBusyRef.current || view.status !== 'playing' || !view.myTurn) return;
+    if (view.phase === 'combat') {
+      arcanaAudio.playError();
+      setFeedback('Você está na Fase de Combate.');
+      return;
+    }
+    const card = CARD_MAP[view.me.hand[selectedHandIdx]];
+    if (!card) return;
+    if (card.cost > view.me.energy) {
+      arcanaAudio.playError();
       triggerHaptic('tap');
-      setSelectedHandIdx(index);
-      if (card.category === 'creature') setFeedback(`Toque em uma posição livre para invocar ${card.name}.`);
-      else if (card.category === 'relic') setFeedback(`Toque em uma criatura aliada para equipar ${card.name} (${getRelicEffectSummary(card)}).`);
-      else if (card.spellEffect === 'direct_damage_2') setFeedback(`Toque em uma criatura inimiga ou no Núcleo adversário (-2 dano).`);
-      else setFeedback(`Toque em uma criatura aliada para aplicar ${card.name}.`);
+      setFeedback(`Energia insuficiente para jogar ${card.name} (custa ${card.cost}⚡).`);
+      return;
+    }
+    if (card.category === 'spell' && (card.spellEffect === 'aoe_ember_1' || card.spellEffect === 'cleanse_and_draw' || card.spellEffect === 'tide_shield_2')) {
+      executeCastImmediateSpell(selectedHandIdx, card);
+      return;
+    }
+    arcanaAudio.playSelect();
+    if (card.category === 'creature') {
+      setFeedback(`Toque em uma posição livre do seu campo para invocar ${card.name}.`);
+    } else if (card.category === 'relic') {
+      setFeedback(`Toque em uma criatura aliada em campo para equipar ${card.name}.`);
+    } else if (card.spellEffect === 'direct_damage_2') {
+      setFeedback(`Toque em uma criatura inimiga (ou no Núcleo se vazio) para lançar ${card.name}.`);
+    } else {
+      setFeedback(`Toque em uma criatura aliada em campo para aplicar ${card.name}.`);
+    }
+  };
+
+  const handleDiscardSelectedCard = () => {
+    if (selectedHandIdx === null || paused || autoResolving || cutInActiveRef.current || choreoBusyRef.current || view.status !== 'playing' || !view.myTurn) return;
+    if (view.phase === 'combat') {
+      arcanaAudio.playError();
+      setFeedback('Descartes só podem ser feitos antes do combate.');
+      return;
+    }
+    const card = CARD_MAP[view.me.hand[selectedHandIdx]];
+    if (!card) return;
+    if (isOnline && onlineClient) {
+      onlineClient.send({ type: 'DISCARD_CARD', handIndex: selectedHandIdx });
+      setSelectedHandIdx(null);
+      return;
+    }
+    const res = discardCardFromHand(game, 'player', selectedHandIdx);
+    if (res.ok) {
+      arcanaAudio.playDragRelease();
+      triggerHaptic('tap');
+      setSelectedHandIdx(null);
+      pushCallout({
+        tone: 'relic',
+        card,
+        cardRole: 'Descartada',
+        effects: [`-${DISCARD_CARD_COST} Energia`, 'Enviada ao descarte'],
+        tag: 'Descarte',
+        title: card.name,
+        detail: `${card.name} foi descartada para liberar espaço na sua mão no próximo turno.`,
+        delta: `-${DISCARD_CARD_COST}⚡`
+      });
+      setFeedback(res.state.log[0]?.text ?? `${card.name} descartada.`);
+      setGame(res.state);
+    } else {
+      arcanaAudio.playError();
+      setFeedback(res.error ?? 'Não foi possível descartar esta carta.');
+    }
+  };
+
+  const handleSwapSelectedCard = () => {
+    if (selectedHandIdx === null || paused || autoResolving || cutInActiveRef.current || choreoBusyRef.current || view.status !== 'playing' || !view.myTurn) return;
+    if (view.phase === 'combat') {
+      arcanaAudio.playError();
+      setFeedback('Trocas só podem ser feitas antes do combate.');
+      return;
+    }
+    const card = CARD_MAP[view.me.hand[selectedHandIdx]];
+    if (!card) return;
+    if (isOnline && onlineClient) {
+      onlineClient.send({ type: 'SWAP_CARD', handIndex: selectedHandIdx });
+      setSelectedHandIdx(null);
+      return;
+    }
+    const res = swapCardInHand(game, 'player', selectedHandIdx);
+    if (res.ok) {
+      const drawnCard = res.drawnCardId ? CARD_MAP[res.drawnCardId] : undefined;
+      arcanaAudio.playFlip();
+      triggerHaptic('tap');
+      setSelectedHandIdx(null);
+      pushCallout({
+        tone: 'buff',
+        card,
+        cardRole: 'Trocada',
+        targetCard: drawnCard,
+        targetRole: drawnCard ? 'Nova Carta' : undefined,
+        effects: [`-${SWAP_CARD_COST} Energia`, drawnCard ? `Comprou ${drawnCard.name}` : 'Comprou 1 carta'],
+        tag: 'Troca de Carta',
+        title: drawnCard ? `${card.name} ⇄ ${drawnCard.name}` : `Troca: ${card.name}`,
+        detail: drawnCard
+          ? `Você descartou ${card.name} e comprou ${drawnCard.name} imediatamente.`
+          : `Você trocou ${card.name} por uma nova carta do grimório.`,
+        delta: `-${SWAP_CARD_COST}⚡`
+      });
+      setFeedback(res.state.log[0]?.text ?? `${card.name} trocada.`);
+      setGame(res.state);
+    } else {
+      arcanaAudio.playError();
+      setFeedback(res.error ?? 'Não foi possível trocar esta carta.');
     }
   };
 
@@ -2147,19 +2519,21 @@ export function ArenaView({
         const res = castSpell(game, 'player', selectedHandIdx, 'ai', slot);
         if (res.ok) {
           const hadEnemyCreature = targetEnemy !== null;
+          const wasHiddenEnemy = Boolean(targetEnemy && !targetEnemy.revealed);
           const died = hadEnemyCreature && res.state.players.ai.board[slot] === null;
           const dmgDealt = mitigated ? 1 : 2;
           const commitSpell = () => {
             arcanaAudio.playDamage(true);
             if (hadEnemyCreature) {
-              triggerAnim(`ai-${slot}`, 'animate-hit', 300);
+              if (wasHiddenEnemy) arcanaAudio.playFlip();
+              triggerAnim(`ai-${slot}`, wasHiddenEnemy ? 'animate-flip-in' : 'animate-hit', wasHiddenEnemy ? 520 : 300);
               burstSlot('ai', slot, '#F2746B', 28, 'slash');
               pushPopup(
                 'ai',
                 slot,
                 died ? `-${dmgDealt} KO!` : `-${dmgDealt} DEF`,
                 died ? 'destroy' : mitigated ? 'shield' : 'damage',
-                mitigated ? 'Casca -1' : card.name
+                wasHiddenEnemy ? 'Revelada!' : mitigated ? 'Casca -1' : card.name
               );
               pushCallout({
                 tone: died ? 'destroy' : 'spell',
@@ -2168,12 +2542,13 @@ export function ArenaView({
                 targetCard: targetDef,
                 targetRole: mitigated ? 'Reação: Casca' : died ? 'Abatida' : 'Alvo',
                 effects: [
+                  ...(wasHiddenEnemy && targetDef ? [`${targetDef.name} revelada!`] : []),
                   'Causa 2 de dano direto (-2 DEF)',
                   ...(mitigated ? ['Reação: Casca Ancestral (-1 dano)'] : [])
                 ],
                 tag: 'Magia Direta',
                 title: `${card.name} → ${targetDef?.name ?? 'Alvo'}`,
-                detail: `${targetDef?.name ?? 'Alvo'} perdeu ${dmgDealt} de DEF${mitigated ? ' (Casca Ancestral bloqueou 1)' : ''}${died ? ' — derrotada!' : ''}.`,
+                detail: `${targetDef?.name ?? 'Alvo'} ${wasHiddenEnemy ? 'foi revelada e ' : ''}perdeu ${dmgDealt} de DEF${mitigated ? ' (Casca Ancestral bloqueou 1)' : ''}${died ? ' — derrotada!' : ''}.`,
                 delta: `-${dmgDealt} DEF`
               });
             } else {
@@ -2203,9 +2578,15 @@ export function ArenaView({
       }
     }
 
-    // If no targeting spell is active, tapping an enemy creature opens its Close-up 3D with full live status breakdown!
-    const enemyCreature = view.opponent.board[slot];
+    // If no targeting spell is active: protect hidden cards from being inspected, open Close-up 3D for revealed ones!
+    const enemyCreature = revealedOverrideMap[`ai-${slot}`] ?? view.opponent.board[slot];
     if (enemyCreature) {
+      if (enemyCreature.isHidden || enemyCreature.cardId === HIDDEN_CARD_ID) {
+        arcanaAudio.playSelect();
+        triggerAnim(`ai-${slot}`, 'animate-zoom-pulse', 340);
+        setFeedback(`Carta inimiga na Pos. ${slot + 1} está oculta — revela ao atacar, defender ou sofrer efeito.`);
+        return;
+      }
       const def = CARD_MAP[enemyCreature.cardId];
       if (def) {
         setSpotlight({
@@ -2317,7 +2698,7 @@ export function ArenaView({
         return;
       }
     }
-    const oppSlot = view.opponent.board.findIndex(Boolean);
+    const oppSlot = view.opponent.board.findIndex((c) => c !== null && !c.isHidden && c.cardId !== HIDDEN_CARD_ID);
     if (oppSlot >= 0) {
       const creature = view.opponent.board[oppSlot]!;
       const card = CARD_MAP[creature.cardId];
@@ -2525,15 +2906,16 @@ export function ArenaView({
           data-testid="ai-board"
         >
           {[0, 1, 2].map((slot) => {
-            const c = ai.board[slot];
-            const cardDef = c ? CARD_MAP[c.cardId] : null;
+            const aiKey = `ai-${slot}`;
+            const c = revealedOverrideMap[aiKey] ?? ai.board[slot];
+            const isHiddenCard = Boolean(c && (c.isHidden || c.cardId === HIDDEN_CARD_ID));
+            const cardDef = c && !isHiddenCard ? CARD_MAP[c.cardId] : null;
             const slotPopups = popups.filter((p) => p.side === 'ai' && p.slot === slot);
             const selectedCard = selectedHandIdx !== null ? CARD_MAP[player.hand[selectedHandIdx]] : null;
             const targetPreview =
-              c && selectedCard && view.myTurn && view.phase !== 'combat'
+              c && selectedCard && view.myTurn && view.phase !== 'combat' && selectedCard.cost <= player.energy
                 ? getCardPreviewOnCreature(selectedCard, c, 'ai')
                 : null;
-            const aiKey = `ai-${slot}`;
             const isAiFlyingSource = flyingCard?.sourceKey === aiKey;
             const aiPendingDmg = pendingDamageMap[aiKey] ?? 0;
             const aiPendingKilled = Boolean(pendingKilledMap[aiKey]);
@@ -2545,7 +2927,28 @@ export function ArenaView({
                   targetPreview ? 'border-[#F2746B]/85' : 'border-[#D4A359]/25'
                 } ${animMap[aiKey] ?? ''} ${aiPendingKilled ? 'ring-2 ring-[#FF6E64]/80' : ''}`}
               >
-                {c && cardDef ? (
+                {c && isHiddenCard ? (
+                  <>
+                    <div className={`h-full w-full flex items-center justify-center transition-[opacity,transform] duration-150 ${isAiFlyingSource ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100'}`}>
+                      <CardBack
+                        size="board"
+                        fillHeight
+                        hasAttacked={c.hasAttackedThisTurn}
+                        targeted={Boolean(targetPreview)}
+                        onClick={() => handleEnemySlotClick(slot)}
+                        ariaLabel={`Carta oculta inimiga, posição ${slot + 1}`}
+                      />
+                    </div>
+                    {targetPreview && (
+                      <span
+                        title={targetPreview.detail}
+                        className={`animate-preview-pulse pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 z-20 rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] sm:text-[10px] font-bold tabular-nums whitespace-nowrap shadow-lg ${POPUP_TONE_CLASS[targetPreview.lethal ? 'destroy' : targetPreview.tone]}`}
+                      >
+                        {targetPreview.badge}
+                      </span>
+                    )}
+                  </>
+                ) : c && cardDef ? (
                   <>
                     <div className={`h-full w-full flex items-center justify-center transition-[opacity,transform] duration-150 ${isAiFlyingSource ? 'opacity-0 scale-95 pointer-events-none' : aiPendingKilled ? 'opacity-45 grayscale-[0.65] scale-95' : 'opacity-100'}`}>
                       <CardView
@@ -2612,7 +3015,11 @@ export function ArenaView({
             type="button"
             data-testid="btn-closeup"
             onClick={handleInspectSelected}
-            disabled={selectedHandIdx === null && !player.board.some(Boolean) && !ai.board.some(Boolean)}
+            disabled={
+              selectedHandIdx === null &&
+              !player.board.some(Boolean) &&
+              !ai.board.some((c) => c !== null && !c.isHidden && c.cardId !== HIDDEN_CARD_ID)
+            }
             aria-label="Abrir close-up 3D da carta"
             className="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-md border border-[#D4A359]/40 bg-[#141A26] text-[#F4D38B] hover:border-[#D4A359] disabled:opacity-35"
           >
@@ -2632,11 +3039,11 @@ export function ArenaView({
             const evoCheck = c ? canEvolveFromView(c) : { allowed: false, options: [] };
             const affordableEvo = evoCheck.allowed && evoCheck.options.some((o) => o.cost <= player.energy);
             const selectedCard = selectedHandIdx !== null ? CARD_MAP[player.hand[selectedHandIdx]] : null;
-            const highlightEmpty = !c && selectedCard?.category === 'creature';
+            const highlightEmpty = !c && selectedCard?.category === 'creature' && selectedCard.cost <= player.energy;
             const slotPopups = popups.filter((p) => p.side === 'player' && p.slot === slot);
 
             const targetPreview =
-              c && selectedCard && view.myTurn && view.phase !== 'combat'
+              c && selectedCard && view.myTurn && view.phase !== 'combat' && selectedCard.cost <= player.energy
                 ? getCardPreviewOnCreature(selectedCard, c, 'player')
                 : null;
 
@@ -2681,6 +3088,7 @@ export function ArenaView({
                         isDefBuffed={isStatDefBuffed(c, cardDef)}
                         isEvolved={c.evolutionHistory.length > 1}
                         hasShieldReady={cardDef.talent === 'obsidian_shell' && !c.shellUsedThisTurn}
+                        hiddenFromOpponent={!c.revealed}
                         onClick={() => handlePlayerSlotClick(slot)}
                         ariaLabel={`${cardDef.name}, posição ${slot + 1}${affordableEvo ? ', pode evoluir' : ''}`}
                       />
@@ -2826,35 +3234,92 @@ export function ArenaView({
           </div>
         </div>
 
-        {/* Player Hand — smooth horizontal snap carousel on mobile with drag/swipe SFX */}
-        <div
-          className="arcana-hand-dock flex items-end justify-start lg:justify-center gap-1.5 sm:gap-2.5 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1 pt-2 px-0.5 max-w-full"
-          data-testid="player-hand"
-          onScroll={() => arcanaAudio.playMove()}
-          onPointerDown={() => arcanaAudio.playDragStart()}
-          onPointerUp={() => arcanaAudio.playDragRelease()}
-        >
-          {player.hand.map((cardId, idx) => {
-            const card = CARD_MAP[cardId];
-            if (!card) return null;
-            const playable = view.myTurn && view.phase !== 'combat' && card.cost <= player.energy;
+        {/* Player Hand + Tactile Play / Discard / Swap Action Bar */}
+        <div className="flex flex-col items-center min-w-0 flex-1">
+          {selectedHandIdx !== null && view.myTurn && view.phase !== 'combat' && view.status === 'playing' && (() => {
+            const selCard = CARD_MAP[player.hand[selectedHandIdx]];
+            if (!selCard) return null;
+            const canPlay = selCard.cost <= player.energy;
+            const canDiscard = player.energy >= DISCARD_CARD_COST;
+            const canSwap = player.energy >= SWAP_CARD_COST && player.deckCount > 0;
             return (
-              <div key={`${cardId}-${idx}`} className="shrink-0 snap-center">
-                <CardView
-                  card={card}
-                  size="hand"
-                  selected={selectedHandIdx === idx}
-                  playable={playable}
-                  onClick={() => handleHandCardClick(idx)}
-                />
+              <div
+                data-testid="hand-action-bar"
+                className="mb-1 flex flex-wrap items-center justify-center gap-1.5 rounded-lg border border-[#D4A359]/45 bg-[#121826]/96 px-2 py-1 shadow-lg max-w-full"
+              >
+                <span className="hidden sm:inline truncate max-w-[140px] text-[11px] font-semibold text-[#F6F0E4] px-1">
+                  {selCard.name}
+                </span>
+                <button
+                  type="button"
+                  data-testid="btn-hand-play"
+                  disabled={!canPlay}
+                  onClick={handlePlaySelectedCard}
+                  className="min-h-[30px] rounded-md bg-[#D4A359] px-2.5 text-[11px] font-semibold text-[#0B0E14] hover:bg-[#E4B870] disabled:opacity-40 whitespace-nowrap"
+                >
+                  Jogar ({selCard.cost}⚡)
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-hand-discard"
+                  disabled={!canDiscard}
+                  onClick={handleDiscardSelectedCard}
+                  className="min-h-[30px] inline-flex items-center gap-1 rounded-md border border-[#F28D85]/45 bg-[#2A1618] px-2 text-[11px] font-medium text-[#FFB8B1] hover:border-[#F28D85] disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Descartar ({DISCARD_CARD_COST}⚡)</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-hand-swap"
+                  disabled={!canSwap}
+                  onClick={handleSwapSelectedCard}
+                  title={player.deckCount === 0 ? 'Grimório vazio' : `Descarta e compra 1 nova carta (${SWAP_CARD_COST}⚡)`}
+                  className="min-h-[30px] inline-flex items-center gap-1 rounded-md border border-[#89CDE2]/45 bg-[#10222E] px-2 text-[11px] font-medium text-[#B8EBFF] hover:border-[#89CDE2] disabled:opacity-40 whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Trocar ({SWAP_CARD_COST}⚡)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedHandIdx(null)}
+                  aria-label="Cancelar seleção da carta"
+                  className="flex h-[30px] w-[30px] items-center justify-center rounded-md text-[#9BA3B4] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             );
-          })}
-          {player.hand.length === 0 && (
-            <div className="flex h-[150px] items-center px-6 text-xs text-[#8E96A6]">
-              Sua mão está vazia.
-            </div>
-          )}
+          })()}
+          <div
+            className="arcana-hand-dock flex items-end justify-start lg:justify-center gap-1.5 sm:gap-2.5 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1 pt-2 px-0.5 max-w-full"
+            data-testid="player-hand"
+            onScroll={() => arcanaAudio.playMove()}
+            onPointerDown={() => arcanaAudio.playDragStart()}
+            onPointerUp={() => arcanaAudio.playDragRelease()}
+          >
+            {player.hand.map((cardId, idx) => {
+              const card = CARD_MAP[cardId];
+              if (!card) return null;
+              const playable = view.myTurn && view.phase !== 'combat' && card.cost <= player.energy;
+              return (
+                <div key={`${cardId}-${idx}`} className="shrink-0 snap-center">
+                  <CardView
+                    card={card}
+                    size="hand"
+                    selected={selectedHandIdx === idx}
+                    playable={playable}
+                    onClick={() => handleHandCardClick(idx)}
+                  />
+                </div>
+              );
+            })}
+            {player.hand.length === 0 && (
+              <div className="flex h-[150px] items-center px-6 text-xs text-[#8E96A6]">
+                Sua mão está vazia.
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Thumb-Zone Turn Action Bar (single primary action — attacks trigger directly or auto-resolve on end turn) */}
@@ -3009,6 +3474,32 @@ export function ArenaView({
                 </div>
               </div>
             )}
+            {!isOnline && onHandSizeChange && (
+              <div className="mt-4 text-left space-y-1.5">
+                <span className="block text-[11px] font-medium text-[#9BA3B4]">
+                  Mão completada por turno ({handSize} cartas)
+                </span>
+                <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#0B0F18] p-1 border border-white/8">
+                  {VALID_HAND_SIZES.map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => {
+                        onHandSizeChange(sz);
+                        restartMatch(sz);
+                      }}
+                      className={`min-h-[34px] rounded-md text-[11px] font-semibold transition-colors ${
+                        handSize === sz
+                          ? 'bg-[#D4A359] text-[#0B0E14]'
+                          : 'text-[#9BA3B4] hover:text-white'
+                      }`}
+                    >
+                      {sz} cartas
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="mt-5 flex flex-col gap-2.5">
               <button
                 type="button"
@@ -3038,7 +3529,7 @@ export function ArenaView({
               ) : (
                 <button
                   type="button"
-                  onClick={restartMatch}
+                  onClick={() => restartMatch()}
                   className="w-full rounded-md border border-white/15 bg-[#1A2130] py-2.5 text-sm font-medium text-[#F3EFE6] hover:border-[#D4A359]/60"
                 >
                   Reiniciar Duelo
@@ -3095,7 +3586,7 @@ export function ArenaView({
                 <button
                   type="button"
                   data-start="true"
-                  onClick={restartMatch}
+                  onClick={() => restartMatch()}
                   className="w-full rounded-md bg-[#D4A359] py-2.5 text-sm font-semibold text-[#0B0E14] hover:bg-[#E4B870]"
                 >
                   Jogar Novamente

@@ -1,8 +1,11 @@
 import { DEFAULT_PLAYER_DECK_30 } from '../data/cards';
 import {
+  DEFAULT_HAND_SIZE,
   getLevelFromXp,
+  normalizeHandSize,
   type BotDifficulty,
-  type DifficultySetting
+  type DifficultySetting,
+  type HandSizeOption
 } from '../shared/protocol';
 
 export type AnimationSpeed = 'rapido' | 'normal' | 'instantaneo';
@@ -20,6 +23,7 @@ export interface PersistentProgress {
   aiDeckType: 'control' | 'aggro';
   difficultySetting: DifficultySetting;
   animationSpeed: AnimationSpeed;
+  handSize: HandSizeOption;
 }
 
 const STORAGE_KEY = 'arcana_tcg_progress_v1';
@@ -58,7 +62,8 @@ function makeDefaultProgress(): PersistentProgress {
     deckRuleSize: 30,
     aiDeckType: 'control',
     difficultySetting: 'auto',
-    animationSpeed: 'rapido'
+    animationSpeed: 'rapido',
+    handSize: DEFAULT_HAND_SIZE
   };
 }
 
@@ -106,7 +111,8 @@ export function loadProgress(): PersistentProgress {
       deckRuleSize: parsed.deckRuleSize === 36 ? 36 : 30,
       aiDeckType: parsed.aiDeckType === 'aggro' ? 'aggro' : 'control',
       difficultySetting,
-      animationSpeed
+      animationSpeed,
+      handSize: normalizeHandSize(parsed.handSize)
     };
   } catch {
     return fallback;
@@ -121,4 +127,4 @@ export function saveProgress(progress: PersistentProgress): void {
   }
 }
 
-export type { BotDifficulty, DifficultySetting };
+export type { BotDifficulty, DifficultySetting, HandSizeOption };

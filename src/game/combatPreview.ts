@@ -1,6 +1,6 @@
 import { CARD_MAP, type CardDef, type RelicEffectId } from '../data/cards';
 import { getElementalModifier } from '../data/elements';
-import type { FilteredBoardCreature, FilteredLogEvent } from '../shared/protocol';
+import { HIDDEN_CARD_ID, type FilteredBoardCreature, type FilteredLogEvent } from '../shared/protocol';
 import type { ChainHit } from './engine';
 
 export type { ChainHit };
@@ -79,8 +79,10 @@ export interface ActionCallout {
   id: number;
   tone: CalloutTone;
   card?: CardDef;
+  showCardBack?: boolean;
   cardRole?: string;
   targetCard?: CardDef;
+  showTargetCardBack?: boolean;
   targetRole?: string;
   tag: string;
   title: string;
@@ -138,6 +140,27 @@ export function computeSequentialHitRawDamage(
 }
 
 /**
+ * Resolves the primary target slot on the defending board:
+ * - If the opposing slot has a defender, targets it directly.
+ * - Otherwise redirects cyclically to the next living defender so defenders
+ *   ALWAYS guard the Core before direct Core hits are allowed.
+ * - Returns null only when the entire defending board is empty.
+ */
+export function resolvePrimaryTargetSlot<T>(
+  enemyBoard: (T | null)[],
+  requestedSlot: number
+): number | null {
+  if (enemyBoard.length === 0) return null;
+  const safeSlot = ((requestedSlot % enemyBoard.length) + enemyBoard.length) % enemyBoard.length;
+  if (enemyBoard[safeSlot] !== null) return safeSlot;
+  for (let offset = 1; offset < enemyBoard.length; offset++) {
+    const candidate = (safeSlot + offset) % enemyBoard.length;
+    if (enemyBoard[candidate] !== null) return candidate;
+  }
+  return null;
+}
+
+/**
  * Pure forecast of combat damage, retaliation, elemental modifiers,
  * mitigation (Casca Ancestral), bonus talent triggers, and Ataque em cadeia spillover.
  */
@@ -150,7 +173,15 @@ export function getAttackPreview(
   const atkTotal = getEffectiveAtk(attacker);
   const triggers: PreviewTrigger[] = [];
 
-  if (!defender || !atkDef) {
+  let resolvedDefender = defender;
+  if (!resolvedDefender && allEnemyBoard) {
+    const redirectedSlot = resolvePrimaryTargetSlot(allEnemyBoard, attacker.slot);
+    if (redirectedSlot !== null) {
+      resolvedDefender = allEnemyBoard[redirectedSlot];
+    }
+  }
+
+  if (!resolvedDefender || !atkDef) {
     let dmg = atkTotal;
     if (atkDef?.talent === 'blazing_tempo') {
       dmg += 1;
@@ -185,14 +216,80 @@ export function getAttackPreview(
     };
   }
 
-  const defDef = CARD_MAP[defender.cardId];
+  if (resolvedDefender.isHidden || resolvedDefender.cardId === HIDDEN_CARD_ID) {
+    const outgoing = Math.max(1, atkTotal);
+    triggers.push({ label: 'Carta oculta', delta: 'Revela na ação', tone: 'element' });
+    const coreSplash = atkDef.talent === 'solar_surge' ? 1 : 0;
+    if (coreSplash > 0) {
+      triggers.push({ label: 'Pulso Solar', delta: '+1 Núcleo', tone: 'splash' });
+    }
+    const chainHits: ChainHit[] = [];
+    if (allEnemyBoard) {
+      const boardLen = allEnemyBoard.length;
+      const startSlot = resolvedDefender.slot;
+      for (let offset = 1; offset < boardLen; offset++) {
+        const nextSlot = (startSlot + offset) % boardLen;
+        const nextEnemy = allEnemyBoard[nextSlot];
+        if (!nextEnemy) continue;
+        if (nextEnemy.isHidden || nextEnemy.cardId === HIDDEN_CARD_ID) {
+          chainHits.push({
+            targetSlot: nextSlot,
+            targetName: 'Carta Oculta',
+            amount: computeSequentialHitRawDamage(atkDef.stage, Math.max(1, atkTotal)),
+            killed: false,
+            mitigated: 0
+          });
+        } else {
+          const nextDef = CARD_MAP[nextEnemy.cardId];
+          const nextName = nextDef?.name ?? 'Alvo';
+          const nextMod = nextDef ? getElementalModifier(atkDef.element, nextDef.element) : 0;
+          let nextRawAtk = atkTotal + nextMod;
+          if (atkDef.talent === 'ember_instinct' && nextEnemy.damageTaken > 0) nextRawAtk += 1;
+          if (atkDef.talent === 'abyssal_strike' && nextEnemy.damageTaken === 0) nextRawAtk += 1;
+          nextRawAtk = computeSequentialHitRawDamage(atkDef.stage, Math.max(1, nextRawAtk));
+          const nextShellReady = nextDef?.talent === 'obsidian_shell' && !nextEnemy.shellUsedThisTurn;
+          const mitigated = nextShellReady ? Math.min(1, nextRawAtk) : 0;
+          const dealt = Math.max(0, nextRawAtk - mitigated);
+          chainHits.push({
+            targetSlot: nextSlot,
+            targetName: nextName,
+            amount: Math.min(dealt, nextEnemy.currentDef),
+            killed: dealt >= nextEnemy.currentDef,
+            mitigated
+          });
+        }
+      }
+    }
+    if (chainHits.length > 0) {
+      triggers.push({ label: 'Ataque em sequência', delta: 'Atinge flancos', tone: 'splash' });
+    }
+    return {
+      outgoing,
+      retaliation: 0,
+      elementalMod: 0,
+      defenderKilled: false,
+      attackerKilled: false,
+      coreSplash,
+      defenderMitigated: 0,
+      attackerMitigated: 0,
+      cinderFuryWillTrigger: false,
+      isDirectCore: false,
+      chainHits,
+      chainTotal: 0,
+      triggers,
+      shortLabel: `⚔ ? (Oculta)${chainHits.length > 0 ? ' →+?' : ''}`,
+      tooltip: 'Carta inimiga oculta — elemento, defesa e passivas serão revelados no momento do impacto!'
+    };
+  }
+
+  const defDef = CARD_MAP[resolvedDefender.cardId];
   if (!defDef) {
     const outgoing = Math.max(1, atkTotal);
     return {
       outgoing,
       retaliation: 0,
       elementalMod: 0,
-      defenderKilled: outgoing >= defender.currentDef,
+      defenderKilled: outgoing >= resolvedDefender.currentDef,
       attackerKilled: false,
       coreSplash: 0,
       defenderMitigated: 0,
@@ -216,11 +313,11 @@ export function getAttackPreview(
     triggers.push({ label: 'Resistência elemental', delta: '-1 ATQ', tone: 'damage' });
   }
 
-  if (atkDef.talent === 'ember_instinct' && defender.damageTaken > 0) {
+  if (atkDef.talent === 'ember_instinct' && resolvedDefender.damageTaken > 0) {
     rawAtk += 1;
     triggers.push({ label: 'Instinto Predador', delta: '+1 vs ferido', tone: 'buff' });
   }
-  if (atkDef.talent === 'abyssal_strike' && defender.damageTaken === 0) {
+  if (atkDef.talent === 'abyssal_strike' && resolvedDefender.damageTaken === 0) {
     rawAtk += 1;
     triggers.push({ label: 'Farpas Abissais', delta: '+1 vs intacto', tone: 'buff' });
   }
@@ -228,7 +325,7 @@ export function getAttackPreview(
   rawAtk = Math.max(1, rawAtk);
   let defenderMitigated = 0;
   let outgoing = rawAtk;
-  if (defDef.talent === 'obsidian_shell' && !defender.shellUsedThisTurn) {
+  if (defDef.talent === 'obsidian_shell' && !resolvedDefender.shellUsedThisTurn) {
     defenderMitigated = Math.min(1, outgoing);
     outgoing = Math.max(0, outgoing - 1);
     triggers.push({ label: 'Casca Ancestral (alvo)', delta: '-1 dano', tone: 'shield' });
@@ -243,18 +340,30 @@ export function getAttackPreview(
     triggers.push({ label: 'Pulso Solar', delta: '+1 Núcleo', tone: 'splash' });
   }
 
-  const defenderKilled = outgoing >= defender.currentDef;
+  const defenderKilled = outgoing >= resolvedDefender.currentDef;
   const attackerKilled = false;
 
   // Cyclic Ataque em sequência (mirrors engine.ts resolveAttack identically)
   const chainHits: ChainHit[] = [];
+  let hasHiddenChain = false;
   if (allEnemyBoard) {
     const boardLen = allEnemyBoard.length;
-    const startSlot = defender.slot;
+    const startSlot = resolvedDefender.slot;
     for (let offset = 1; offset < boardLen; offset++) {
       const nextSlot = (startSlot + offset) % boardLen;
       const nextEnemy = allEnemyBoard[nextSlot];
       if (!nextEnemy) continue;
+      if (nextEnemy.isHidden || nextEnemy.cardId === HIDDEN_CARD_ID) {
+        hasHiddenChain = true;
+        chainHits.push({
+          targetSlot: nextSlot,
+          targetName: 'Carta Oculta',
+          amount: computeSequentialHitRawDamage(atkDef.stage, Math.max(1, atkTotal)),
+          killed: false,
+          mitigated: 0
+        });
+        continue;
+      }
       const nextDef = CARD_MAP[nextEnemy.cardId];
       const nextName = nextDef?.name ?? 'Alvo';
       const nextMod = nextDef ? getElementalModifier(atkDef.element, nextDef.element) : 0;
@@ -277,17 +386,18 @@ export function getAttackPreview(
       });
     }
   }
-  const chainTotal = chainHits.reduce((sum, h) => sum + h.amount, 0);
+  const chainTotal = chainHits.reduce((sum, h) => sum + (h.targetName === 'Carta Oculta' ? 0 : h.amount), 0);
   if (chainHits.length > 0) {
     const chainDesc = chainHits
-      .map(
-        (h) =>
-          `${h.amount} em ${h.targetName ?? (typeof h.targetSlot === 'number' ? `Pos. ${h.targetSlot + 1}` : 'Núcleo')}${h.killed ? ' (KO)' : ''}${h.mitigated > 0 ? ' (Casca -1)' : ''}`
+      .map((h) =>
+        h.targetName === 'Carta Oculta'
+          ? `? em Oculta (${typeof h.targetSlot === 'number' ? `Pos. ${h.targetSlot + 1}` : 'Núcleo'})`
+          : `${h.amount} em ${h.targetName ?? (typeof h.targetSlot === 'number' ? `Pos. ${h.targetSlot + 1}` : 'Núcleo')}${h.killed ? ' (KO)' : ''}${h.mitigated > 0 ? ' (Casca -1)' : ''}`
       )
       .join(', ');
     triggers.push({
       label: 'Ataque em sequência',
-      delta: chainTotal > 0 ? `+${chainTotal} (${chainDesc})` : `0 (${chainDesc})`,
+      delta: hasHiddenChain ? `(${chainDesc})` : chainTotal > 0 ? `+${chainTotal} (${chainDesc})` : `0 (${chainDesc})`,
       tone: 'splash'
     });
   }
@@ -299,7 +409,11 @@ export function getAttackPreview(
   }
 
   const shortParts = [`⚔ ${outgoing}${defenderKilled ? ' KO' : ''}`];
-  if (chainTotal > 0) {
+  if (chainTotal > 0 && hasHiddenChain) {
+    shortParts.push(`→+${chainTotal}+?`);
+  } else if (hasHiddenChain) {
+    shortParts.push('→+?');
+  } else if (chainTotal > 0) {
     shortParts.push(`→+${chainTotal}`);
   }
   const shortLabel = shortParts.join(' ');
@@ -341,7 +455,8 @@ export function getCardPreviewOnCreature(
   target: FilteredBoardCreature,
   targetSide: 'player' | 'ai'
 ): SpellTargetPreview | null {
-  const targetDef = CARD_MAP[target.cardId];
+  const isTargetHidden = targetSide === 'ai' && (target.isHidden || target.cardId === HIDDEN_CARD_ID);
+  const targetDef = isTargetHidden ? undefined : CARD_MAP[target.cardId];
   const shellReady = targetDef?.talent === 'obsidian_shell' && !target.shellUsedThisTurn;
 
   if (handCard.category === 'relic' && targetSide === 'player') {
@@ -355,6 +470,13 @@ export function getCardPreviewOnCreature(
   if (handCard.category !== 'spell') return null;
 
   if (targetSide === 'ai' && handCard.spellEffect === 'direct_damage_2') {
+    if (isTargetHidden) {
+      return {
+        badge: '-2 ?',
+        detail: `${handCard.name}: revela carta oculta ao causar dano`,
+        tone: 'damage'
+      };
+    }
     const dmg = shellReady ? 1 : 2;
     const lethal = dmg >= target.currentDef;
     return {
@@ -367,6 +489,13 @@ export function getCardPreviewOnCreature(
   }
 
   if (targetSide === 'ai' && handCard.spellEffect === 'aoe_ember_1') {
+    if (isTargetHidden) {
+      return {
+        badge: '-1 ?',
+        detail: 'Chuva de Cinzas revela cartas ocultas atingidas',
+        tone: 'damage'
+      };
+    }
     const dmg = shellReady ? 0 : 1;
     const lethal = dmg >= target.currentDef;
     return {
@@ -548,10 +677,19 @@ export function matchAttackVideoCard(
  */
 export function calloutFromLogEvent(
   ev: FilteredLogEvent,
-  extra?: { card?: CardDef; targetCard?: CardDef; cardRole?: string; targetRole?: string; effects?: string[] }
+  extra?: {
+    card?: CardDef;
+    targetCard?: CardDef;
+    showCardBack?: boolean;
+    showTargetCardBack?: boolean;
+    cardRole?: string;
+    targetRole?: string;
+    effects?: string[];
+  }
 ): Omit<ActionCallout, 'id'> | null {
   if (ev.kind === 'phase') return null;
   const text = ev.text.toLowerCase();
+  const mentionsHiddenCard = text.includes('carta oculta');
   const sortedCatalog = Object.values(CARD_MAP).sort((a, b) => b.name.length - a.name.length);
   const matchedCard = extra?.card ?? sortedCatalog.find((c) => text.includes(c.name.toLowerCase()));
   const matchedTarget =
@@ -562,6 +700,7 @@ export function calloutFromLogEvent(
 
   const tagMap: Record<FilteredLogEvent['kind'], string> = {
     summon: 'Invocação',
+    reveal: 'Revelação',
     evolve: 'Evolução',
     attack: 'Combate',
     damage: 'Dano',
@@ -570,12 +709,14 @@ export function calloutFromLogEvent(
     relic: 'Relíquia',
     destroy: 'Abate',
     draw: 'Compra',
+    discard: 'Descarte',
     buff: 'Fortalecimento',
     phase: 'Turno',
     win: 'Fim'
   };
   const toneMap: Record<FilteredLogEvent['kind'], CalloutTone> = {
     summon: 'summon',
+    reveal: 'evolve',
     evolve: 'evolve',
     attack: 'damage',
     damage: 'damage',
@@ -584,19 +725,29 @@ export function calloutFromLogEvent(
     relic: 'relic',
     destroy: 'destroy',
     draw: 'buff',
+    discard: 'relic',
     buff: 'buff',
     phase: 'summon',
     win: 'evolve'
   };
   const unitSuffix = ev.targetSlot === 'core' ? ' Vida' : ev.kind === 'heal' ? ' DEF' : '';
+  const showCardBack = extra?.showCardBack ?? (ev.kind === 'summon' && mentionsHiddenCard);
+  const showTargetCardBack =
+    extra?.showTargetCardBack ?? (ev.kind !== 'summon' && mentionsHiddenCard && !matchedTarget);
   return {
     tone: toneMap[ev.kind],
-    card: matchedCard,
+    card: showCardBack ? undefined : matchedCard,
+    showCardBack,
     cardRole: extra?.cardRole,
-    targetCard: matchedTarget,
+    targetCard: showTargetCardBack ? undefined : matchedTarget,
+    showTargetCardBack,
     targetRole: extra?.targetRole,
-    tag: tagMap[ev.kind],
-    title: matchedTarget && matchedCard ? `${matchedCard.name} → ${matchedTarget.name}` : matchedCard?.name ?? tagMap[ev.kind],
+    tag: showCardBack ? 'Carta Oculta' : tagMap[ev.kind],
+    title: showCardBack
+      ? 'Carta posicionada virada para baixo'
+      : matchedTarget && matchedCard
+        ? `${matchedCard.name} → ${matchedTarget.name}`
+        : matchedCard?.name ?? tagMap[ev.kind],
     detail: ev.text,
     effects: extra?.effects,
     delta:

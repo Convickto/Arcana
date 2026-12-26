@@ -2,6 +2,7 @@ import {
   castSpell,
   createOnlineGameState,
   createPlayerView,
+  discardCardFromHand,
   endTurn,
   enterCombatPhase,
   equipRelic,
@@ -9,12 +10,15 @@ import {
   mapEventForSeat,
   resolveAttack,
   summonCreature,
+  swapCardInHand,
   type GameState,
   type Side
 } from '../src/game/engine';
 import {
+  normalizeHandSize,
   validateDeck,
   type ClientActionMessage,
+  type HandSizeOption,
   type JoinRoomPayload,
   type QueueJoinPayload,
   type ServerMessage
@@ -263,6 +267,7 @@ interface SeatRecord {
   playerId: string;
   nickname: string;
   deck: string[];
+  handSize?: HandSizeOption;
 }
 
 interface StoredRoom {
@@ -448,7 +453,8 @@ export class MatchRoom {
       room.seats[seat] = {
         playerId,
         nickname: sanitizeNickname(payload.nickname, seat === 'player' ? 'Desperto 1' : 'Desperto 2'),
-        deck: payload.deck
+        deck: payload.deck,
+        handSize: normalizeHandSize(payload.handSize)
       };
       this.sockets[seat] = ws;
       this.socketSeat.set(ws, seat);
@@ -457,11 +463,14 @@ export class MatchRoom {
       safeSend(this.sockets[other], { type: 'OPPONENT_STATUS', connected: true });
 
       if (room.seats.player && room.seats.ai && !room.game) {
+        const roomHandSize = room.seats.player.handSize ?? room.seats.ai.handSize ?? 4;
         room.game = createOnlineGameState(
           room.seats.player.nickname,
           room.seats.player.deck,
           room.seats.ai.nickname,
-          room.seats.ai.deck
+          room.seats.ai.deck,
+          Math.random,
+          roomHandSize
         );
         room.endReason = undefined;
         await this.scheduleTurnAlarm(room);
@@ -555,6 +564,24 @@ export class MatchRoom {
         const res = castSpell(room.game, seat, action.handIndex, undefined, action.targetSlot);
         if (!res.ok) {
           safeSend(ws, { type: 'ERROR', message: res.error ?? 'Magia inválida.' });
+          return;
+        }
+        room.game = res.state;
+        break;
+      }
+      case 'DISCARD_CARD': {
+        const res = discardCardFromHand(room.game, seat, action.handIndex);
+        if (!res.ok) {
+          safeSend(ws, { type: 'ERROR', message: res.error ?? 'Descarte inválido.' });
+          return;
+        }
+        room.game = res.state;
+        break;
+      }
+      case 'SWAP_CARD': {
+        const res = swapCardInHand(room.game, seat, action.handIndex);
+        if (!res.ok) {
+          safeSend(ws, { type: 'ERROR', message: res.error ?? 'Troca inválida.' });
           return;
         }
         room.game = res.state;

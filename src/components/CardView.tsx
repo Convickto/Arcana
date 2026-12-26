@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Play, Shield, Swords, Zap } from 'lucide-react';
+import { EyeOff, Play, Shield, Swords, Zap } from 'lucide-react';
 import type { CardDef } from '../data/cards';
 import { ELEMENTS } from '../data/elements';
 import { CardArt } from './CardArt';
@@ -20,6 +20,7 @@ interface CardViewProps {
   isDefBuffed?: boolean;
   isEvolved?: boolean;
   hasShieldReady?: boolean;
+  hiddenFromOpponent?: boolean;
   foil?: boolean;
   onClick?: () => void;
   ariaLabel?: string;
@@ -53,6 +54,7 @@ export const CardView = memo(function CardView({
   isDefBuffed = false,
   isEvolved = false,
   hasShieldReady = false,
+  hiddenFromOpponent = false,
   foil,
   onClick,
   ariaLabel,
@@ -201,6 +203,15 @@ export const CardView = memo(function CardView({
           <div className="absolute top-1 right-1 rounded bg-[#0E131D]/88 px-1 py-0.5 text-[9px] font-mono tabular-nums text-[#E7B75F] border border-[#E7B75F]/40">
             +{relicCount}
           </div>
+        )}
+        {hiddenFromOpponent && size === 'board' && (
+          <span
+            aria-label="Oculta para o oponente"
+            title="Oculta para o oponente — revela quando agir ou sofrer dano"
+            className={`pointer-events-none absolute ${relicCount > 0 ? 'top-6' : 'top-1'} right-1 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[#0B0E14]/88 text-[#D4A359] border border-[#D4A359]/45`}
+          >
+            <EyeOff className="h-2.5 w-2.5" />
+          </span>
         )}
       </div>
 

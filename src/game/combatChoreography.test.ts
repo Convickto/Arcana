@@ -29,7 +29,8 @@ function makeBoardCreature(cardId: string, slot: number) {
     currentDef: def.defense ?? 1,
     maxDef: def.defense ?? 1,
     relics: [],
-    evolutionHistory: [cardId]
+    evolutionHistory: [cardId],
+    revealed: true
   };
 }
 
@@ -197,3 +198,27 @@ test('buildContinuousFlightTimeline builds a single monotonic curved keyframe tr
   assert.equal(instant.totalDurationMs, 0);
   assert.equal(instant.keyframes.length, 0);
 });
+
+test('buildAttackSequence tags hidden attacker and hidden defender reveal effects', () => {
+  const state = createInitialGameState([], []);
+  const hiddenAtk = { ...makeBoardCreature('ignis_001', 0), revealed: false };
+  const hiddenDef = { ...makeBoardCreature('nympha_001', 0), revealed: false };
+  state.players.player.board = [hiddenAtk, null, null];
+  state.players.ai.board = [hiddenDef, null, null];
+
+  const res = resolveAttack(state, 'player', 0);
+  assert.equal(res.ok, true);
+
+  const steps = buildAttackSequence({
+    attackerSide: 'player',
+    attackerSlot: 0,
+    attackerCard: CARD_MAP.ignis_001,
+    prevGame: state,
+    result: res
+  });
+
+  assert.equal(steps.length, 1);
+  assert.ok(steps[0].effects.includes('Atacante revelada!'));
+  assert.ok(steps[0].effects.some((e) => e.includes('revelada!')));
+});
+

@@ -2,7 +2,7 @@ import { CARD_MAP, type CardDef } from '../data/cards';
 import { ELEMENTS, getElementalModifier } from '../data/elements';
 import type { AnimationSpeed } from './persistence';
 import type { ChainHit, GameState, Side } from './engine';
-import type { CalloutTone } from './combatPreview';
+import { resolvePrimaryTargetSlot, type CalloutTone } from './combatPreview';
 
 export interface RectLike {
   left: number;
@@ -350,17 +350,22 @@ export function buildAttackSequence(params: {
 }): AttackImpactStep[] {
   const { attackerSide, attackerSlot, attackerCard, prevGame, result } = params;
   const defenderSide: Side = attackerSide === 'player' ? 'ai' : 'player';
-  const primarySlot = params.targetSlot ?? attackerSlot;
+  const requestedSlot = params.targetSlot ?? attackerSlot;
+  const resolvedPrimarySlot = resolvePrimaryTargetSlot(prevGame.players[defenderSide].board, requestedSlot);
+  const primarySlot = resolvedPrimarySlot ?? requestedSlot;
   const rawAttacker = prevGame.players[attackerSide].board[attackerSlot];
-  const rawDefender = prevGame.players[defenderSide].board[primarySlot];
+  const rawDefender = resolvedPrimarySlot !== null ? prevGame.players[defenderSide].board[resolvedPrimarySlot] : null;
   const defCard = rawDefender ? CARD_MAP[rawDefender.cardId] : undefined;
   const attackerName = attackerCard?.name ?? 'Criatura';
 
   const coreSplash = attackerCard?.talent === 'solar_surge' && rawDefender ? 1 : 0;
   const steps: Omit<AttackImpactStep, 'index' | 'stepNumber' | 'totalSteps'>[] = [];
 
+  const wasAttackerHidden = Boolean(rawAttacker && !rawAttacker.revealed);
+
   if (!rawDefender) {
     const effects: string[] = [];
+    if (wasAttackerHidden) effects.push('Revelada ao atacar!');
     const explainParts: string[] = ['Rota livre! Atingiu a Vida do Núcleo diretamente'];
     if (attackerCard?.talent === 'blazing_tempo') {
       effects.push('Ímpeto de Cinza (+1 Vida Núcleo)');
@@ -392,6 +397,7 @@ export function buildAttackSequence(params: {
     });
   } else {
     const defName = defCard?.name ?? `Pos. ${primarySlot + 1}`;
+    const wasDefenderHidden = !rawDefender.revealed;
     const defShellReady = defCard?.talent === 'obsidian_shell' && !rawDefender.shellUsedThisTurn;
     const rawPrimaryMitigated = defShellReady ? 1 : 0;
     const defenderKilled = result.state.players[defenderSide].board[primarySlot] === null;
@@ -400,6 +406,13 @@ export function buildAttackSequence(params: {
     const atkElName = attackerCard ? ELEMENTS[attackerCard.element].name : '';
     const defElName = defCard ? ELEMENTS[defCard.element].name : '';
 
+    if (wasAttackerHidden) {
+      effects.push('Atacante revelada!');
+    }
+    if (wasDefenderHidden) {
+      effects.push(`${defName} revelada!`);
+      explainParts.push(`${defName} foi revelada na Pos. ${primarySlot + 1} no impacto`);
+    }
     if (result.mod > 0) {
       effects.push(`Vantagem ${atkElName} > ${defElName} (+1 ATQ)`);
       explainParts.push(`Vantagem elemental (${atkElName} supera ${defElName}) somou +1 ATQ`);
@@ -473,6 +486,9 @@ export function buildAttackSequence(params: {
 
       const seqEffects: string[] = [];
       const seqExplain: string[] = [];
+      if (nextBoardCreature && !nextBoardCreature.revealed) {
+        seqEffects.push(`${hitTargetName} revelada!`);
+      }
       const isFullSweep = (attackerCard?.stage ?? 1) >= 3;
       seqEffects.push(isFullSweep ? 'Est. III: Varredura 100%' : 'Sequência: 50% do ATQ (mín. 1)');
 

@@ -13,12 +13,14 @@ import {
 import {
   BOT_DIFFICULTY_LIST,
   BOT_DIFFICULTY_MAP,
+  VALID_HAND_SIZES,
   getDifficultyForLevel,
   resolveEffectiveDifficulty,
   validateDeck,
   type BotDifficulty,
   type DifficultySetting,
-  type FilteredGameView
+  type FilteredGameView,
+  type HandSizeOption
 } from '../shared/protocol';
 import {
   checkOnlineServerStatus,
@@ -33,6 +35,7 @@ type LobbyTab = 'online' | 'private' | 'local';
 interface MatchLobbyModalProps {
   progress: PersistentProgress;
   onUpdateProfile: (nickname: string, difficultySetting: DifficultySetting) => void;
+  onHandSizeChange: (handSize: HandSizeOption) => void;
   onStartLocal: (difficulty: BotDifficulty, reasonMessage?: string) => void;
   onStartOnline: (client: OnlineMatchClient, initialView: FilteredGameView) => void;
   onClose: () => void;
@@ -44,6 +47,7 @@ const QUEUE_TIMEOUT_SEC = 12;
 export function MatchLobbyModal({
   progress,
   onUpdateProfile,
+  onHandSizeChange,
   onStartLocal,
   onStartOnline,
   onClose,
@@ -154,7 +158,8 @@ export function MatchLobbyModal({
         playerId: progress.playerId,
         nickname: cleanName,
         deck: progress.activeDeck,
-        level: xpInfo.level
+        level: xpInfo.level,
+        handSize: progress.handSize
       },
       {
         onMatchFound: (_roomCode, _oppName, client) => {
@@ -195,7 +200,8 @@ export function MatchLobbyModal({
       playerId: progress.playerId,
       nickname: cleanName,
       deck: progress.activeDeck,
-      level: xpInfo.level
+      level: xpInfo.level,
+      handSize: progress.handSize
     });
     attachRoomClient(client);
   };
@@ -220,7 +226,8 @@ export function MatchLobbyModal({
       playerId: progress.playerId,
       nickname: cleanName,
       deck: progress.activeDeck,
-      level: xpInfo.level
+      level: xpInfo.level,
+      handSize: progress.handSize
     });
     attachRoomClient(client);
   };
@@ -305,6 +312,30 @@ export function MatchLobbyModal({
             <span className="font-mono text-[10px] text-[#9BA3B4] tabular-nums whitespace-nowrap">
               {xpInfo.current}/{xpInfo.needed} XP
             </span>
+          </div>
+        </div>
+
+        {/* Configured Hand Size per Turn */}
+        <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0B0F18] px-3 py-2">
+          <div className="text-xs">
+            <div className="font-medium text-[#E6DFD2]">Mão completada por turno</div>
+            <div className="text-[10.5px] text-[#8E96A6]">Novas cartas completam a mão no início de cada turno</div>
+          </div>
+          <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#141A26] p-0.5 border border-white/10 shrink-0">
+            {VALID_HAND_SIZES.map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                onClick={() => onHandSizeChange(sz)}
+                className={`min-h-[32px] min-w-[36px] rounded-md font-mono text-xs font-semibold transition-colors ${
+                  progress.handSize === sz
+                    ? 'bg-[#D4A359] text-[#0B0E14]'
+                    : 'text-[#9BA3B4] hover:text-[#F3EFE6]'
+                }`}
+              >
+                {sz}
+              </button>
+            ))}
           </div>
         </div>
 

@@ -1,11 +1,17 @@
 import { CARD_MAP, type CardDef, type RelicEffectId } from '../data/cards';
 import { getElementalModifier } from '../data/elements';
-import { computeSequentialHitRawDamage } from './combatPreview';
-import type {
-  BotDifficulty,
-  FilteredBoardCreature,
-  FilteredGameView,
-  FilteredLogEvent
+import { computeSequentialHitRawDamage, resolvePrimaryTargetSlot } from './combatPreview';
+import {
+  DEFAULT_HAND_SIZE,
+  DISCARD_CARD_COST,
+  HIDDEN_CARD_ID,
+  SWAP_CARD_COST,
+  normalizeHandSize,
+  type BotDifficulty,
+  type FilteredBoardCreature,
+  type FilteredGameView,
+  type FilteredLogEvent,
+  type HandSizeOption
 } from '../shared/protocol';
 
 export type Side = 'player' | 'ai';
@@ -29,6 +35,7 @@ export interface BoardCreature {
   evolvedThisTurn: boolean;
   shellUsedThisTurn: boolean;
   evolutionHistory: string[];
+  revealed: boolean;
 }
 
 export interface PlayerState {
@@ -46,17 +53,19 @@ export interface PlayerState {
 
 export interface CombatEvent {
   id: number;
-  kind: 'summon' | 'evolve' | 'attack' | 'damage' | 'heal' | 'spell' | 'relic' | 'destroy' | 'draw' | 'buff' | 'phase' | 'win';
+  kind: 'summon' | 'reveal' | 'evolve' | 'attack' | 'damage' | 'heal' | 'spell' | 'relic' | 'destroy' | 'draw' | 'discard' | 'buff' | 'phase' | 'win';
   side: Side;
   slot?: number;
   targetSide?: Side;
   targetSlot?: number | 'core';
   amount?: number;
   text: string;
+  hiddenText?: string;
 }
 
 export interface GameState {
   turn: number;
+  targetHandSize: HandSizeOption;
   activeSide: Side;
   phase: TurnPhase;
   status: 'playing' | 'victory' | 'defeat';
@@ -78,7 +87,7 @@ export const BOARD_SLOTS = 3;
 export const STARTING_CORE_HP = 30;
 export const MAX_ENERGY_CAP = 10;
 export const MAX_HAND_SIZE = 7;
-export const STARTING_HAND_SIZE = 4;
+export const STARTING_HAND_SIZE = DEFAULT_HAND_SIZE;
 
 export function shuffleWithRng<T>(items: T[], rng: () => number = Math.random): T[] {
   const arr = [...items];
@@ -130,10 +139,13 @@ function drawCard(state: GameState, side: Side, count: number = 1): void {
 export function createInitialGameState(
   playerDeckIds: string[],
   aiDeckIds: string[],
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  handSize: HandSizeOption = DEFAULT_HAND_SIZE
 ): GameState {
+  const safeHandSize = normalizeHandSize(handSize);
   const state: GameState = {
     turn: 1,
+    targetHandSize: safeHandSize,
     activeSide: 'player',
     phase: 'summon',
     status: 'playing',
@@ -155,8 +167,8 @@ export function createInitialGameState(
         name: 'Guardião da Maré',
         coreHp: STARTING_CORE_HP,
         maxCoreHp: STARTING_CORE_HP,
-        energy: 1,
-        maxEnergy: 1,
+        energy: 2,
+        maxEnergy: 2,
         deck: shuffleWithRng(aiDeckIds, rng),
         hand: [],
         discard: [],
@@ -176,17 +188,21 @@ export function createInitialGameState(
     discoveredInMatch: []
   };
 
-  drawCard(state, 'player', STARTING_HAND_SIZE);
-  drawCard(state, 'ai', STARTING_HAND_SIZE);
+  drawCard(state, 'player', safeHandSize);
+  drawCard(state, 'ai', safeHandSize);
 
-  // Guarantee at least 1 Stage I creature in player's opening hand (soft mulligan safety)
+  // Guarantee at least 1 affordable Stage I creature in each opening hand
   ensureOpeningCreature(state.players.player);
   ensureOpeningCreature(state.players.ai);
+
+  // Defending side positions 1 creature on Turn 1 using its Turn-1 energy budget
+  // so Turn 1 is never an unopposed Core hit and energy stays symmetric.
+  deployOpeningDefender(state, 'ai', 1);
 
   makeEvent(state, {
     kind: 'phase',
     side: 'player',
-    text: 'Turno 1 — Fase de Invocação. Invoque criaturas nas posições livres.'
+    text: 'Turno 1 — Fase de Invocação. Invoque cartas nas posições livres.'
   });
 
   return state;
@@ -200,9 +216,10 @@ export function createOnlineGameState(
   p1Deck: string[],
   p2Name: string,
   p2Deck: string[],
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  handSize: HandSizeOption = DEFAULT_HAND_SIZE
 ): GameState {
-  const state = createInitialGameState(p1Deck, p2Deck, rng);
+  const state = createInitialGameState(p1Deck, p2Deck, rng, handSize);
   state.players.player.name = p1Name.trim().slice(0, 18) || 'Desperto 1';
   state.players.ai.name = p2Name.trim().slice(0, 18) || 'Desperto 2';
   return state;
@@ -211,8 +228,31 @@ export function createOnlineGameState(
 /**
  * Maps internal BoardCreature to a clean plain object for network snapshots.
  */
-function toFilteredCreature(c: BoardCreature | null): FilteredBoardCreature | null {
+function toFilteredCreature(c: BoardCreature | null, hideIfUnrevealed: boolean = false): FilteredBoardCreature | null {
   if (!c) return null;
+  if (hideIfUnrevealed && !c.revealed) {
+    return {
+      instanceId: c.instanceId,
+      cardId: HIDDEN_CARD_ID,
+      slot: c.slot,
+      currentDef: 0,
+      maxDef: 0,
+      damageTaken: 0,
+      baseAttack: 0,
+      tempAttackBonus: 0,
+      tempDefBonus: 0,
+      permanentAttackBonus: 0,
+      permanentDefBonus: 0,
+      relics: [],
+      turnsOnBoard: c.turnsOnBoard,
+      hasAttackedThisTurn: c.hasAttackedThisTurn,
+      evolvedThisTurn: false,
+      shellUsedThisTurn: false,
+      evolutionHistory: [],
+      revealed: false,
+      isHidden: true
+    };
+  }
   return {
     instanceId: c.instanceId,
     cardId: c.cardId,
@@ -230,7 +270,9 @@ function toFilteredCreature(c: BoardCreature | null): FilteredBoardCreature | nu
     hasAttackedThisTurn: c.hasAttackedThisTurn,
     evolvedThisTurn: c.evolvedThisTurn,
     shellUsedThisTurn: c.shellUsedThisTurn,
-    evolutionHistory: [...c.evolutionHistory]
+    evolutionHistory: [...c.evolutionHistory],
+    revealed: c.revealed,
+    isHidden: false
   };
 }
 
@@ -243,7 +285,7 @@ export function mapEventForSeat(ev: CombatEvent, seat: Side): FilteredLogEvent {
     targetSide: ev.targetSide ? (ev.targetSide === seat ? 'me' : 'opponent') : undefined,
     targetSlot: ev.targetSlot,
     amount: ev.amount,
-    text: ev.text
+    text: ev.side !== seat && ev.hiddenText ? ev.hiddenText : ev.text
   };
 }
 
@@ -291,6 +333,7 @@ export function createPlayerView(
   return {
     roomCode: meta?.roomCode,
     turn: state.turn,
+    handSize: state.targetHandSize,
     phase: state.phase,
     status: relativeStatus,
     myTurn: state.status === 'playing' && state.activeSide === seat,
@@ -307,7 +350,7 @@ export function createPlayerView(
       hand: [...me.hand],
       discardCount: me.discard.length,
       discard: [...me.discard],
-      board: me.board.map(toFilteredCreature)
+      board: me.board.map((c) => toFilteredCreature(c, false))
     },
     opponent: {
       id: other,
@@ -320,7 +363,7 @@ export function createPlayerView(
       handCount: opp.hand.length,
       discardCount: opp.discard.length,
       discard: [...opp.discard],
-      board: opp.board.map(toFilteredCreature)
+      board: opp.board.map((c) => toFilteredCreature(c, true))
     },
     log: state.log.map((ev) => mapEventForSeat(ev, seat)),
     turnDeadlineMs: meta?.turnDeadlineMs,
@@ -331,14 +374,78 @@ export function createPlayerView(
 }
 
 function ensureOpeningCreature(p: PlayerState): void {
-  const hasCreature = p.hand.some((id) => CARD_MAP[id]?.category === 'creature');
-  if (hasCreature) return;
-  const idx = p.deck.findIndex((id) => CARD_MAP[id]?.category === 'creature');
+  const hasAffordableCreature = p.hand.some((id) => {
+    const c = CARD_MAP[id];
+    return c?.category === 'creature' && c.cost <= 2;
+  });
+  if (hasAffordableCreature) return;
+
+  let idx = p.deck.findIndex((id) => {
+    const c = CARD_MAP[id];
+    return c?.category === 'creature' && c.cost <= 2;
+  });
+  if (idx < 0) {
+    const hasAnyCreature = p.hand.some((id) => CARD_MAP[id]?.category === 'creature');
+    if (hasAnyCreature) return;
+    idx = p.deck.findIndex((id) => CARD_MAP[id]?.category === 'creature');
+  }
   if (idx >= 0 && p.hand.length > 0) {
-    const swappedOut = p.hand[0];
-    p.hand[0] = p.deck[idx];
+    const swapIdx = p.hand.findIndex((id) => CARD_MAP[id]?.category !== 'creature');
+    const handPos = swapIdx >= 0 ? swapIdx : 0;
+    const swappedOut = p.hand[handPos];
+    p.hand[handPos] = p.deck[idx];
     p.deck[idx] = swappedOut;
   }
+}
+
+function deployOpeningDefender(state: GameState, side: Side, preferredSlot: number): void {
+  const defenderPlayer = state.players[side];
+  if (defenderPlayer.board.some((c) => c !== null)) return;
+
+  const candidates = defenderPlayer.hand
+    .map((id, idx) => ({ card: CARD_MAP[id], idx }))
+    .filter((x): x is { card: CardDef; idx: number } => Boolean(x.card) && x.card.category === 'creature' && x.card.cost <= defenderPlayer.energy)
+    .sort((a, b) => {
+      const scoreA = (a.card.defense ?? 1) * 2 - a.card.cost * 0.5;
+      const scoreB = (b.card.defense ?? 1) * 2 - b.card.cost * 0.5;
+      return scoreB - scoreA || a.card.cost - b.card.cost;
+    });
+
+  if (candidates.length === 0) return;
+
+  const pick = candidates[0];
+  const slot = Math.max(0, Math.min(BOARD_SLOTS - 1, preferredSlot));
+  defenderPlayer.energy -= pick.card.cost;
+  defenderPlayer.hand.splice(pick.idx, 1);
+
+  defenderPlayer.board[slot] = {
+    instanceId: `c_${state.nextInstanceId++}`,
+    cardId: pick.card.id,
+    slot,
+    currentDef: pick.card.defense ?? 1,
+    maxDef: pick.card.defense ?? 1,
+    damageTaken: 0,
+    baseAttack: pick.card.attack ?? 1,
+    tempAttackBonus: 0,
+    tempDefBonus: 0,
+    permanentAttackBonus: 0,
+    permanentDefBonus: 0,
+    relics: [],
+    turnsOnBoard: 0,
+    hasAttackedThisTurn: false,
+    evolvedThisTurn: false,
+    shellUsedThisTurn: false,
+    evolutionHistory: [pick.card.id],
+    revealed: false
+  };
+
+  makeEvent(state, {
+    kind: 'summon',
+    side,
+    slot,
+    text: `${defenderPlayer.name} posicionou ${pick.card.name} em defesa inicial (Pos. ${slot + 1}).`,
+    hiddenText: `${defenderPlayer.name} posicionou uma carta oculta em defesa inicial (Pos. ${slot + 1}).`
+  });
 }
 
 export function cloneState(state: GameState): GameState {
@@ -478,7 +585,8 @@ export function summonCreature(
     hasAttackedThisTurn: false,
     evolvedThisTurn: false,
     shellUsedThisTurn: false,
-    evolutionHistory: [card.id]
+    evolutionHistory: [card.id],
+    revealed: false
   };
   player.board[slot] = creature;
   if (side === 'player') {
@@ -491,7 +599,8 @@ export function summonCreature(
     kind: 'summon',
     side,
     slot,
-    text: `${player.name} invocou ${card.name} na posição ${slot + 1}.`
+    text: `${player.name} invocou ${card.name} na posição ${slot + 1}.`,
+    hiddenText: `${player.name} posicionou uma carta oculta na posição ${slot + 1}.`
   });
 
   return { state, ok: true };
@@ -527,6 +636,7 @@ export function evolveCreature(
   creature.maxDef = target.defense ?? creature.maxDef;
   creature.currentDef = Math.max(1, getCreatureCurrentDef(creature));
   creature.evolvedThisTurn = true;
+  creature.revealed = true;
   creature.evolutionHistory.push(target.id);
   state.phase = 'evolution';
 
@@ -611,7 +721,10 @@ export function equipRelic(
     kind: 'relic',
     side,
     slot,
-    text: `${card.name} equipada em ${CARD_MAP[target.cardId]?.name}.`
+    text: `${card.name} equipada em ${CARD_MAP[target.cardId]?.name}.`,
+    hiddenText: target.revealed
+      ? undefined
+      : `${player.name} equipou uma relíquia em carta oculta (Pos. ${slot + 1}).`
   });
 
   return { state, ok: true };
@@ -676,6 +789,19 @@ export function castSpell(
       player.discard.push(card.id);
       const tSlot = targetSlot !== undefined ? targetSlot : enemy.board.findIndex((c) => c !== null);
       if (tSlot >= 0 && enemy.board[tSlot]) {
+        const target = enemy.board[tSlot]!;
+        const targetCardName = CARD_MAP[target.cardId]?.name ?? 'criatura';
+        if (!target.revealed) {
+          target.revealed = true;
+          makeEvent(state, {
+            kind: 'reveal',
+            side: enemySide,
+            slot: tSlot,
+            targetSide: enemySide,
+            targetSlot: tSlot,
+            text: `${targetCardName} foi revelada pelo impacto de ${card.name} (Pos. ${tSlot + 1})!`
+          });
+        }
         const dealt = applyDamageToCreature(state, enemySide, tSlot, 2);
         const mitigatedNote = dealt < 2 ? ' (Casca -1)' : '';
         makeEvent(state, {
@@ -684,7 +810,7 @@ export function castSpell(
           targetSide: enemySide,
           targetSlot: tSlot,
           amount: dealt,
-          text: `${card.name} causou ${dealt} de dano em ${CARD_MAP[enemy.board[tSlot]?.cardId ?? '']?.name ?? 'criatura'}${mitigatedNote}.`
+          text: `${card.name} causou ${dealt} de dano em ${targetCardName}${mitigatedNote}.`
         });
         resolveDeaths(state, enemySide);
       } else {
@@ -707,7 +833,20 @@ export function castSpell(
       player.hand.splice(handIndex, 1);
       player.discard.push(card.id);
       for (let i = 0; i < BOARD_SLOTS; i++) {
-        if (enemy.board[i]) {
+        const enemyCreature = enemy.board[i];
+        if (enemyCreature) {
+          if (!enemyCreature.revealed) {
+            enemyCreature.revealed = true;
+            const eName = CARD_MAP[enemyCreature.cardId]?.name ?? 'criatura';
+            makeEvent(state, {
+              kind: 'reveal',
+              side: enemySide,
+              slot: i,
+              targetSide: enemySide,
+              targetSlot: i,
+              text: `${eName} foi revelada por ${card.name} (Pos. ${i + 1})!`
+            });
+          }
           applyDamageToCreature(state, enemySide, i, 1);
         }
       }
@@ -729,14 +868,18 @@ export function castSpell(
       player.energy -= card.cost;
       player.hand.splice(handIndex, 1);
       player.discard.push(card.id);
-      player.board[slot]!.tempAttackBonus += 2;
+      const ally = player.board[slot]!;
+      ally.tempAttackBonus += 2;
       makeEvent(state, {
         kind: 'spell',
         side,
         targetSide: side,
         targetSlot: slot,
         amount: 2,
-        text: `${card.name}: +2 ATQ neste turno para ${CARD_MAP[player.board[slot]!.cardId]?.name}.`
+        text: `${card.name}: +2 ATQ neste turno para ${CARD_MAP[ally.cardId]?.name}.`,
+        hiddenText: ally.revealed
+          ? undefined
+          : `${player.name} usou ${card.name} (+2 ATQ) em uma carta oculta (Pos. ${slot + 1}).`
       });
       break;
     }
@@ -758,7 +901,10 @@ export function castSpell(
         targetSide: side,
         targetSlot: slot,
         amount: healed,
-        text: `${card.name} restaurou ${healed} de DEF em ${CARD_MAP[creature.cardId]?.name}.`
+        text: `${card.name} restaurou ${healed} de DEF em ${CARD_MAP[creature.cardId]?.name}.`,
+        hiddenText: creature.revealed
+          ? undefined
+          : `${player.name} usou ${card.name} em uma carta oculta (Pos. ${slot + 1}).`
       });
       break;
     }
@@ -768,9 +914,10 @@ export function castSpell(
       player.discard.push(card.id);
       player.coreHp = Math.min(player.maxCoreHp, player.coreHp + 2);
       const slot = targetSlot !== undefined && player.board[targetSlot] ? targetSlot : player.board.findIndex((c) => c !== null);
-      if (slot >= 0 && player.board[slot]) {
-        player.board[slot]!.tempDefBonus += 1;
-        player.board[slot]!.currentDef = getCreatureCurrentDef(player.board[slot]!);
+      const protectedCreature = slot >= 0 ? player.board[slot] : null;
+      if (protectedCreature) {
+        protectedCreature.tempDefBonus += 1;
+        protectedCreature.currentDef = getCreatureCurrentDef(protectedCreature);
       }
       makeEvent(state, {
         kind: 'heal',
@@ -779,7 +926,11 @@ export function castSpell(
         targetSide: side,
         targetSlot: 'core',
         amount: 2,
-        text: `${card.name}: +2 Vida ao Núcleo e +1 DEF temporária${slot >= 0 ? ` em ${CARD_MAP[player.board[slot]!.cardId]?.name}` : ''}.`
+        text: `${card.name}: +2 Vida ao Núcleo e +1 DEF temporária${protectedCreature ? ` em ${CARD_MAP[protectedCreature.cardId]?.name}` : ''}.`,
+        hiddenText:
+          protectedCreature && !protectedCreature.revealed
+            ? `${card.name}: +2 Vida ao Núcleo e +1 DEF temporária em carta oculta (Pos. ${slot + 1}).`
+            : undefined
       });
       break;
     }
@@ -842,6 +993,89 @@ function resolveDeaths(state: GameState, side: Side): number {
   return killed;
 }
 
+export function discardCardFromHand(
+  inputState: GameState,
+  side: Side,
+  handIndex: number
+): { state: GameState; ok: boolean; error?: string; discardedCardId?: string } {
+  const state = cloneState(inputState);
+  if (state.status !== 'playing' || state.activeSide !== side) {
+    return { state, ok: false, error: 'Aguarde seu turno.' };
+  }
+  if (state.phase === 'combat' || state.phase === 'end') {
+    return { state, ok: false, error: 'Descartes ocorrem antes do combate.' };
+  }
+  const player = state.players[side];
+  const cardId = player.hand[handIndex];
+  const card = cardId ? CARD_MAP[cardId] : undefined;
+  if (!card) {
+    return { state, ok: false, error: 'Carta inválida.' };
+  }
+  if (player.energy < DISCARD_CARD_COST) {
+    return { state, ok: false, error: `Energia insuficiente para descartar (custa ${DISCARD_CARD_COST}).` };
+  }
+
+  player.energy -= DISCARD_CARD_COST;
+  player.hand.splice(handIndex, 1);
+  player.discard.push(card.id);
+
+  makeEvent(state, {
+    kind: 'discard',
+    side,
+    amount: DISCARD_CARD_COST,
+    text: `${player.name} descartou ${card.name} (-${DISCARD_CARD_COST} Energia).`
+  });
+
+  return { state, ok: true, discardedCardId: card.id };
+}
+
+export function swapCardInHand(
+  inputState: GameState,
+  side: Side,
+  handIndex: number
+): { state: GameState; ok: boolean; error?: string; discardedCardId?: string; drawnCardId?: string } {
+  const state = cloneState(inputState);
+  if (state.status !== 'playing' || state.activeSide !== side) {
+    return { state, ok: false, error: 'Aguarde seu turno.' };
+  }
+  if (state.phase === 'combat' || state.phase === 'end') {
+    return { state, ok: false, error: 'Trocas de carta ocorrem antes do combate.' };
+  }
+  const player = state.players[side];
+  const cardId = player.hand[handIndex];
+  const card = cardId ? CARD_MAP[cardId] : undefined;
+  if (!card) {
+    return { state, ok: false, error: 'Carta inválida.' };
+  }
+  if (player.deck.length === 0) {
+    return { state, ok: false, error: 'Grimório vazio — use Descartar.' };
+  }
+  if (player.energy < SWAP_CARD_COST) {
+    return { state, ok: false, error: `Energia insuficiente para trocar (custa ${SWAP_CARD_COST}).` };
+  }
+
+  player.energy -= SWAP_CARD_COST;
+  player.hand.splice(handIndex, 1);
+  player.discard.push(card.id);
+
+  const beforeLen = player.hand.length;
+  drawCard(state, side, 1);
+  const drawnCardId = player.hand.length > beforeLen ? player.hand[player.hand.length - 1] : undefined;
+  const drawnName = drawnCardId ? CARD_MAP[drawnCardId]?.name : undefined;
+
+  makeEvent(state, {
+    kind: 'discard',
+    side,
+    amount: SWAP_CARD_COST,
+    text:
+      side === 'player' && drawnName
+        ? `${player.name} trocou ${card.name} por ${drawnName} (-${SWAP_CARD_COST} Energia).`
+        : `${player.name} trocou ${card.name} por uma nova carta (-${SWAP_CARD_COST} Energia).`
+  });
+
+  return { state, ok: true, discardedCardId: card.id, drawnCardId };
+}
+
 export function enterCombatPhase(inputState: GameState): GameState {
   const state = cloneState(inputState);
   if (state.status !== 'playing') return state;
@@ -884,10 +1118,21 @@ export function resolveAttack(
   state.phase = 'combat';
   attacker.hasAttackedThisTurn = true;
   const attackerDef = CARD_MAP[attacker.cardId]!;
+  if (!attacker.revealed) {
+    attacker.revealed = true;
+    makeEvent(state, {
+      kind: 'reveal',
+      side,
+      slot: attackerSlot,
+      text: `${attackerDef.name} foi revelada ao atacar (Pos. ${attackerSlot + 1})!`
+    });
+  }
   const enemySide: Side = side === 'player' ? 'ai' : 'player';
   const enemy = state.players[enemySide];
-  const targetSlot = explicitTargetSlot ?? attackerSlot;
-  const defender = enemy.board[targetSlot];
+  const requestedSlot = explicitTargetSlot ?? attackerSlot;
+  const resolvedSlot = resolvePrimaryTargetSlot(enemy.board, requestedSlot);
+  const targetSlot = resolvedSlot ?? requestedSlot;
+  const defender = resolvedSlot !== null ? enemy.board[resolvedSlot] : null;
 
   let damageDealt = 0;
   let retaliation = 0;
@@ -916,6 +1161,17 @@ export function resolveAttack(
     checkVictory(state);
   } else {
     const defenderDef = CARD_MAP[defender.cardId]!;
+    if (!defender.revealed) {
+      defender.revealed = true;
+      makeEvent(state, {
+        kind: 'reveal',
+        side: enemySide,
+        slot: targetSlot,
+        targetSide: enemySide,
+        targetSlot,
+        text: `${defenderDef.name} foi revelada ao defender a Pos. ${targetSlot + 1}!`
+      });
+    }
     mod = getElementalModifier(attackerDef.element, defenderDef.element);
     let rawAtk = getCreatureAttack(attacker) + mod;
     if (attackerDef.talent === 'ember_instinct' && defender.damageTaken > 0) rawAtk += 1;
@@ -962,6 +1218,17 @@ export function resolveAttack(
       if (!nextEnemy) continue;
       const nextDef = CARD_MAP[nextEnemy.cardId];
       const nextName = nextDef?.name ?? 'Alvo';
+      if (!nextEnemy.revealed) {
+        nextEnemy.revealed = true;
+        makeEvent(state, {
+          kind: 'reveal',
+          side: enemySide,
+          slot: nextSlot,
+          targetSide: enemySide,
+          targetSlot: nextSlot,
+          text: `${nextName} foi revelada na Pos. ${nextSlot + 1}!`
+        });
+      }
       const nextMod = nextDef ? getElementalModifier(attackerDef.element, nextDef.element) : 0;
       let nextRawAtk = getCreatureAttack(attacker) + nextMod;
       if (attackerDef.talent === 'ember_instinct' && nextEnemy.damageTaken > 0) nextRawAtk += 1;
@@ -1030,7 +1297,8 @@ export function endTurn(inputState: GameState): GameState {
         targetSide: endingSide,
         targetSlot: 'core',
         amount: 1,
-        text: `Amuleto de Pérola (${CARD_MAP[c.cardId]?.name ?? 'Criatura'}): +1 Vida no Núcleo.`
+        text: `Amuleto de Pérola (${CARD_MAP[c.cardId]?.name ?? 'Criatura'}): +1 Vida no Núcleo.`,
+        hiddenText: c.revealed ? undefined : `Amuleto de Pérola (carta oculta Pos. ${i + 1}): +1 Vida no Núcleo.`
       });
     }
     c.tempAttackBonus = 0;
@@ -1047,9 +1315,14 @@ export function endTurn(inputState: GameState): GameState {
   }
 
   // Preparation Phase for next side
+  // Turn 1 defending side already received its Turn-1 maxEnergy=2 budget to deploy opening defense;
+  // it keeps its remaining Turn-1 energy without extra accumulated energy.
   const nextPlayer = state.players[nextSide];
-  nextPlayer.maxEnergy = Math.min(MAX_ENERGY_CAP, nextPlayer.maxEnergy + 1);
-  nextPlayer.energy = nextPlayer.maxEnergy;
+  const isTurn1DefendingSide = state.turn === 1 && nextSide === 'ai';
+  if (!isTurn1DefendingSide) {
+    nextPlayer.maxEnergy = Math.min(MAX_ENERGY_CAP, nextPlayer.maxEnergy + 1);
+    nextPlayer.energy = nextPlayer.maxEnergy;
+  }
 
   for (let i = 0; i < BOARD_SLOTS; i++) {
     const c = nextPlayer.board[i];
@@ -1069,12 +1342,26 @@ export function endTurn(inputState: GameState): GameState {
         targetSide: nextSide,
         targetSlot: i,
         amount: 1,
-        text: `Maré Serena (${def.name}): recuperou +1 de DEF.`
+        text: `Maré Serena (${def.name}): recuperou +1 de DEF.`,
+        hiddenText: c.revealed ? undefined : `Carta oculta (Pos. ${i + 1}): recuperou +1 de DEF.`
       });
     }
   }
 
-  drawCard(state, nextSide, 1);
+  // Always complete player hand up to configured handSize (3, 4, or 5) each turn
+  const refillCount = Math.max(0, state.targetHandSize - nextPlayer.hand.length);
+  if (refillCount > 0) {
+    drawCard(state, nextSide, refillCount);
+    if (state.status === 'playing') {
+      makeEvent(state, {
+        kind: 'draw',
+        side: nextSide,
+        amount: refillCount,
+        text: `${nextPlayer.name} completou a mão (+${refillCount} ${refillCount === 1 ? 'carta' : 'cartas'}, ${nextPlayer.hand.length}/${state.targetHandSize}).`
+      });
+    }
+  }
+
   state.phase = 'summon';
   makeEvent(state, {
     kind: 'phase',
@@ -1094,6 +1381,10 @@ function estimateAttackDamage(attacker: BoardCreature, defender: BoardCreature |
     if (atkDef.talent === 'solar_surge') dmg += 1;
     return Math.max(1, dmg);
   }
+  // Fair Fog-of-War: AI cannot read stats, element, or shell of a face-down player card
+  if (!defender.revealed) {
+    return Math.max(1, getCreatureAttack(attacker));
+  }
   const defDef = CARD_MAP[defender.cardId];
   if (!defDef) return getCreatureAttack(attacker);
   const mod = getElementalModifier(atkDef.element, defDef.element);
@@ -1107,7 +1398,6 @@ function estimateAttackDamage(attacker: BoardCreature, defender: BoardCreature |
   return dmg;
 }
 
-
 function scoreEvolutionChoice(
   option: CardDef,
   ai: PlayerState,
@@ -1117,7 +1407,7 @@ function scoreEvolutionChoice(
   let score = (option.attack ?? 0) * 2.2 + (option.defense ?? 0) * 1.6;
   const opposing = player.board[slot];
 
-  if (opposing) {
+  if (opposing && opposing.revealed) {
     const oppDef = CARD_MAP[opposing.cardId];
     if (oppDef) {
       const mod = getElementalModifier(option.element, oppDef.element);
@@ -1125,7 +1415,7 @@ function scoreEvolutionChoice(
       if (option.talent === 'ember_instinct' && opposing.damageTaken > 0) score += 2.2;
       if (option.talent === 'abyssal_strike' && opposing.damageTaken === 0) score += 2.0;
     }
-  } else {
+  } else if (!opposing) {
     if (option.talent === 'solar_surge' || option.talent === 'blazing_tempo') score += 3.0;
   }
 
@@ -1187,14 +1477,15 @@ function computeInicianteAction(state: GameState): AiActionStep {
     }
   }
 
-  // Only attacks open lanes or killing strikes (no retaliation on attacker's turn)
+  // Only attacks open lanes, revealed killing strikes, or unknown face-down targets when strong enough (>= 3 ATK)
   for (let slot = 0; slot < BOARD_SLOTS; slot++) {
     const c = ai.board[slot];
     if (!c || c.hasAttackedThisTurn) continue;
     const enemy = player.board[slot];
     if (!enemy) return { type: 'attack', slot, targetSlot: slot };
     const dmg = estimateAttackDamage(c, enemy);
-    if (dmg >= getCreatureCurrentDef(enemy)) {
+    const estDef = enemy.revealed ? getCreatureCurrentDef(enemy) : 3;
+    if (dmg >= estDef) {
       return { type: 'attack', slot, targetSlot: slot };
     }
   }
@@ -1272,36 +1563,65 @@ function computeIntermediarioAction(state: GameState): AiActionStep {
         return { type: 'spell', handIndex: i, targetSlot: occupiedSlots[0] };
       }
     }
+
+    const cycle = pickStuckHandCycleAction(ai);
+    if (cycle) return cycle;
   }
 
   for (let slot = 0; slot < BOARD_SLOTS; slot++) {
     const c = ai.board[slot];
     if (!c || c.hasAttackedThisTurn) continue;
-    if (!player.board[slot]) {
-      return { type: 'attack', slot, targetSlot: slot };
-    }
-    return { type: 'attack', slot, targetSlot: slot };
+    const resolvedTarget = resolvePrimaryTargetSlot(player.board, slot);
+    return { type: 'attack', slot, targetSlot: resolvedTarget ?? slot };
   }
 
   return { type: 'end' };
 }
 
+function pickStuckHandCycleAction(ai: PlayerState): AiActionStep | null {
+  const hasAnyBoardCreature = ai.board.some((c) => c !== null);
+  const hasPlayableCreature = ai.hand.some((id) => {
+    const c = CARD_MAP[id];
+    return c?.category === 'creature' && c.cost <= ai.energy;
+  });
+  if (hasAnyBoardCreature || hasPlayableCreature || ai.hand.length === 0) {
+    return null;
+  }
+
+  // Board is empty and AI has no affordable creature — swap or discard a non-creature to cycle out of a dead hand
+  const deadIdx = ai.hand.findIndex((id) => {
+    const c = CARD_MAP[id];
+    return c?.category === 'relic' || (c?.category === 'spell' && (c.spellEffect === 'heal_creature_3' || c.spellEffect === 'buff_attack_2'));
+  });
+  const targetIdx = deadIdx >= 0 ? deadIdx : 0;
+  if (ai.energy >= SWAP_CARD_COST && ai.deck.length > 0) {
+    return { type: 'swap', handIndex: targetIdx };
+  }
+  if (ai.energy >= DISCARD_CARD_COST) {
+    return { type: 'discard', handIndex: targetIdx };
+  }
+  return null;
+}
+
 function findImmediateLethalAction(state: GameState): AiActionStep | null {
   const ai = state.players.ai;
   const player = state.players.player;
-  const openReadySlots = [0, 1, 2].filter(
-    (s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn && player.board[s] === null
-  );
+  const enemyBoardEmpty = player.board.every((b) => b === null);
+  const openReadySlots = enemyBoardEmpty
+    ? [0, 1, 2].filter((s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn)
+    : [];
 
   let boardCoreDmg = 0;
   for (const s of openReadySlots) {
     boardCoreDmg += estimateAttackDamage(ai.board[s]!, null);
   }
   // Solar surge splash even on blocked lanes
-  for (let s = 0; s < BOARD_SLOTS; s++) {
-    const c = ai.board[s];
-    if (c && !c.hasAttackedThisTurn && player.board[s] !== null && CARD_MAP[c.cardId]?.talent === 'solar_surge') {
-      boardCoreDmg += 1;
+  if (!enemyBoardEmpty) {
+    for (let s = 0; s < BOARD_SLOTS; s++) {
+      const c = ai.board[s];
+      if (c && !c.hasAttackedThisTurn && CARD_MAP[c.cardId]?.talent === 'solar_surge') {
+        boardCoreDmg += 1;
+      }
     }
   }
 
@@ -1339,7 +1659,7 @@ function findImmediateLethalAction(state: GameState): AiActionStep | null {
         return { type: 'spell', handIndex: burnIdx };
       }
     }
-    // Check direct_damage_2 to clear a lethal blocker
+    // Check direct_damage_2 to clear a revealed lethal blocker
     const burnIdx = ai.hand.findIndex((id) => {
       const c = CARD_MAP[id];
       return c?.category === 'spell' && c.spellEffect === 'direct_damage_2' && c.cost <= ai.energy;
@@ -1348,7 +1668,7 @@ function findImmediateLethalAction(state: GameState): AiActionStep | null {
       for (let s = 0; s < BOARD_SLOTS; s++) {
         const ally = ai.board[s];
         const enemy = player.board[s];
-        if (!ally || ally.hasAttackedThisTurn || !enemy) continue;
+        if (!ally || ally.hasAttackedThisTurn || !enemy || !enemy.revealed) continue;
         if (getCreatureCurrentDef(enemy) <= 2 && boardCoreDmg + estimateAttackDamage(ally, null) >= player.coreHp) {
           return { type: 'spell', handIndex: burnIdx, targetSlot: s };
         }
@@ -1367,7 +1687,7 @@ function computeAvancadoAction(state: GameState): AiActionStep {
   if (lethal) return lethal;
 
   if (state.phase !== 'combat') {
-    // 1. Cast AoE ember first when it hits >= 2 targets or enables ember_instinct/lethal kills
+    // 1. Cast AoE ember first when it hits >= 2 targets or enables ember_instinct/revealed lethal kills
     const aoeIdx = ai.hand.findIndex((id) => {
       const c = CARD_MAP[id];
       return c?.category === 'spell' && c.spellEffect === 'aoe_ember_1' && c.cost <= ai.energy;
@@ -1375,8 +1695,8 @@ function computeAvancadoAction(state: GameState): AiActionStep {
     if (aoeIdx >= 0) {
       const enemies = player.board.filter((b): b is BoardCreature => b !== null);
       const hasInstinct = ai.board.some((b) => b && CARD_MAP[b.cardId]?.talent === 'ember_instinct');
-      const killsAny = enemies.some((e) => getCreatureCurrentDef(e) === 1);
-      if (enemies.length >= 2 || killsAny || (hasInstinct && enemies.some((e) => e.damageTaken === 0))) {
+      const killsAny = enemies.some((e) => e.revealed && getCreatureCurrentDef(e) === 1);
+      if (enemies.length >= 2 || killsAny || (hasInstinct && enemies.some((e) => !e.revealed || e.damageTaken === 0))) {
         return { type: 'spell', handIndex: aoeIdx };
       }
     }
@@ -1421,12 +1741,15 @@ function computeAvancadoAction(state: GameState): AiActionStep {
         for (const s of emptySlots) {
           const opp = player.board[s];
           let sScore = 0;
-          if (opp) {
+          if (opp && opp.revealed) {
             const oppDef = CARD_MAP[opp.cardId];
             sScore += 3 + getCreatureAttack(opp) * 1.4;
             if (oppDef) {
               sScore += getElementalModifier(pick.card.element, oppDef.element) * 3;
             }
+          } else if (opp) {
+            // Unrevealed opponent card: AI only sees occupied slot, never its element or ATK
+            sScore += 4.5;
           } else {
             sScore += 1.5;
           }
@@ -1439,7 +1762,7 @@ function computeAvancadoAction(state: GameState): AiActionStep {
       }
     }
 
-    // 5. Direct damage spell to finish a wounded/threat creature cleanly
+    // 5. Direct damage spell to finish a revealed threat or probe a face-down card
     const burnIdx = ai.hand.findIndex((id) => {
       const c = CARD_MAP[id];
       return c?.category === 'spell' && c.spellEffect === 'direct_damage_2' && c.cost <= ai.energy;
@@ -1450,8 +1773,9 @@ function computeAvancadoAction(state: GameState): AiActionStep {
       for (let s = 0; s < BOARD_SLOTS; s++) {
         const opp = player.board[s];
         if (!opp) continue;
-        const kills = getCreatureCurrentDef(opp) <= 2 ? 6 : 0;
-        const sc = kills + getCreatureAttack(opp) * 1.5;
+        const sc = opp.revealed
+          ? (getCreatureCurrentDef(opp) <= 2 ? 6 : 0) + getCreatureAttack(opp) * 1.5
+          : 4.0;
         if (sc > bestScore) {
           bestScore = sc;
           bestTarget = s;
@@ -1503,16 +1827,21 @@ function computeAvancadoAction(state: GameState): AiActionStep {
         if (bestBuffSlot !== undefined) return { type: 'spell', handIndex: i, targetSlot: bestBuffSlot };
       }
     }
+
+    const cycle = pickStuckHandCycleAction(ai);
+    if (cycle) return cycle;
   }
 
   // 8. Combat: open lanes first, then favorable/killing trades
   const ready = [0, 1, 2].filter((s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn);
   const openLane = ready.find((s) => player.board[s] === null);
   if (openLane !== undefined) {
-    return { type: 'attack', slot: openLane, targetSlot: openLane };
+    const resolved = resolvePrimaryTargetSlot(player.board, openLane);
+    return { type: 'attack', slot: openLane, targetSlot: resolved ?? openLane };
   }
   for (const s of ready) {
-    return { type: 'attack', slot: s, targetSlot: s };
+    const resolved = resolvePrimaryTargetSlot(player.board, s);
+    return { type: 'attack', slot: s, targetSlot: resolved ?? s };
   }
 
   return { type: 'end' };
@@ -1539,12 +1868,14 @@ function computeMestreAction(state: GameState): AiActionStep {
         for (const slot of emptySlots) {
           let score = 4 + (card.attack ?? 0) * 1.4 + (card.defense ?? 0) * 1.3 + card.cost * 0.6;
           const opp = player.board[slot];
-          if (opp) {
+          if (opp && opp.revealed) {
             const oppDef = CARD_MAP[opp.cardId];
             score += 3 + getCreatureAttack(opp) * 1.2;
             if (oppDef) {
               score += getElementalModifier(card.element, oppDef.element) * 3.2;
             }
+          } else if (opp) {
+            score += 4.2;
           } else {
             score += 1.2;
           }
@@ -1566,9 +1897,9 @@ function computeMestreAction(state: GameState): AiActionStep {
         if (card.spellEffect === 'aoe_ember_1') {
           const enemies = player.board.filter((b): b is BoardCreature => b !== null);
           if (enemies.length > 0) {
-            const kills = enemies.filter((e) => getCreatureCurrentDef(e) <= 1).length;
+            const kills = enemies.filter((e) => e.revealed && getCreatureCurrentDef(e) <= 1).length;
             const instinctEnablers = enemies.filter(
-              (e, idx) => e.damageTaken === 0 && ai.board[idx] && CARD_MAP[ai.board[idx]!.cardId]?.talent === 'ember_instinct'
+              (e, idx) => (!e.revealed || e.damageTaken === 0) && ai.board[idx] && CARD_MAP[ai.board[idx]!.cardId]?.talent === 'ember_instinct'
             ).length;
             const score = enemies.length * 3.2 + kills * 5.5 + instinctEnablers * 2.8;
             candidates.push({ action: { type: 'spell', handIndex }, score });
@@ -1577,8 +1908,11 @@ function computeMestreAction(state: GameState): AiActionStep {
           for (let s = 0; s < BOARD_SLOTS; s++) {
             const opp = player.board[s];
             if (!opp) continue;
-            const kills = getCreatureCurrentDef(opp) <= 2;
-            const score = (kills ? 9.5 + getCreatureAttack(opp) * 2.0 : 3.2) + (ai.board[s] && CARD_MAP[ai.board[s]!.cardId]?.talent === 'ember_instinct' && opp.damageTaken === 0 ? 2.5 : 0);
+            const kills = opp.revealed && getCreatureCurrentDef(opp) <= 2;
+            const score = opp.revealed
+              ? (kills ? 9.5 + getCreatureAttack(opp) * 2.0 : 3.2) +
+                (ai.board[s] && CARD_MAP[ai.board[s]!.cardId]?.talent === 'ember_instinct' && opp.damageTaken === 0 ? 2.5 : 0)
+              : 4.5;
             candidates.push({ action: { type: 'spell', handIndex, targetSlot: s }, score });
           }
           if (player.board.every((b) => b === null)) {
@@ -1604,12 +1938,14 @@ function computeMestreAction(state: GameState): AiActionStep {
             const opp = player.board[s];
             if (!opp) {
               candidates.push({ action: { type: 'spell', handIndex, targetSlot: s }, score: 6.2 });
-            } else {
+            } else if (opp.revealed) {
               const dmgNow = estimateAttackDamage(ally, opp);
               const hpOpp = getCreatureCurrentDef(opp);
               if (dmgNow < hpOpp && dmgNow + 2 >= hpOpp) {
                 candidates.push({ action: { type: 'spell', handIndex, targetSlot: s }, score: 8.8 });
               }
+            } else {
+              candidates.push({ action: { type: 'spell', handIndex, targetSlot: s }, score: 4.8 });
             }
           }
         }
@@ -1633,31 +1969,40 @@ function computeMestreAction(state: GameState): AiActionStep {
         return candidates[0].action;
       }
     }
+
+    const cycle = pickStuckHandCycleAction(ai);
+    if (cycle) return cycle;
   }
 
-  // Master combat selection: score every attack strictly
+  // Master combat selection: score every attack strictly (respecting Fog of War on unrevealed cards)
   const attackCandidates: Array<{ action: AiActionStep; score: number }> = [];
   for (let slot = 0; slot < BOARD_SLOTS; slot++) {
     const c = ai.board[slot];
     if (!c || c.hasAttackedThisTurn) continue;
-    const opp = player.board[slot];
-    if (!opp) {
+    const resolvedTarget = resolvePrimaryTargetSlot(player.board, slot);
+    const opp = resolvedTarget !== null ? player.board[resolvedTarget] : null;
+    if (!opp || resolvedTarget === null) {
       const dmg = estimateAttackDamage(c, null);
       attackCandidates.push({ action: { type: 'attack', slot, targetSlot: slot }, score: 10 + dmg * 2 });
       continue;
     }
     const dmg = estimateAttackDamage(c, opp);
-    const oppHp = getCreatureCurrentDef(opp);
-    const kills = dmg >= oppHp;
-    const oppStage = CARD_MAP[opp.cardId]?.stage ?? 1;
+    const oppKnown = opp.revealed;
+    const oppHp = oppKnown ? getCreatureCurrentDef(opp) : 3;
+    const kills = oppKnown && dmg >= oppHp;
+    const oppStage = oppKnown ? (CARD_MAP[opp.cardId]?.stage ?? 1) : 1;
 
     // Total sequential pressure across all occupied enemy creatures (no retaliation on own turn)
     let totalDmg = dmg;
     let totalKills = kills ? 1 : 0;
     const atkDef = CARD_MAP[c.cardId];
     for (let offset = 1; offset < BOARD_SLOTS; offset++) {
-      const next = player.board[(slot + offset) % BOARD_SLOTS];
+      const next = player.board[(resolvedTarget + offset) % BOARD_SLOTS];
       if (!next) continue;
+      if (!next.revealed) {
+        totalDmg += computeSequentialHitRawDamage(atkDef?.stage, Math.max(1, getCreatureAttack(c)));
+        continue;
+      }
       const nextDef = CARD_MAP[next.cardId];
       const nextMod = atkDef && nextDef ? getElementalModifier(atkDef.element, nextDef.element) : 0;
       let nextRaw = getCreatureAttack(c) + nextMod;
@@ -1674,9 +2019,9 @@ function computeMestreAction(state: GameState): AiActionStep {
     let score = 6 + totalDmg * 1.4 + totalKills * 5 + (kills ? oppStage * 2 : 0);
     if (CARD_MAP[c.cardId]?.talent === 'solar_surge') score += 2.2;
     if (totalKills > 0 && CARD_MAP[c.cardId]?.talent === 'cinder_fury') score += 3.0;
-    if (ai.coreHp <= 6 && getCreatureAttack(opp) >= 3) score += 5;
+    if (ai.coreHp <= 6 && oppKnown && getCreatureAttack(opp) >= 3) score += 5;
 
-    attackCandidates.push({ action: { type: 'attack', slot, targetSlot: slot }, score });
+    attackCandidates.push({ action: { type: 'attack', slot, targetSlot: resolvedTarget }, score });
   }
 
   if (attackCandidates.length > 0) {
@@ -1696,6 +2041,8 @@ export type AiActionStep =
   | { type: 'evolve'; slot: number; targetId: string }
   | { type: 'relic'; handIndex: number; slot: number }
   | { type: 'spell'; handIndex: number; targetSlot?: number }
+  | { type: 'discard'; handIndex: number }
+  | { type: 'swap'; handIndex: number }
   | { type: 'attack'; slot: number; targetSlot?: number }
   | { type: 'end' };
 

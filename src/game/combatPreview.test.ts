@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CARD_CATALOG, CARD_MAP } from '../data/cards';
-import type { FilteredBoardCreature } from '../shared/protocol';
+import { HIDDEN_CARD_ID, type FilteredBoardCreature } from '../shared/protocol';
 import {
   describeCreatureStatuses,
   getAttackPreview,
@@ -31,7 +31,9 @@ function makeCreature(overrides: Partial<FilteredBoardCreature> & { cardId: stri
     hasAttackedThisTurn: overrides.hasAttackedThisTurn ?? false,
     evolvedThisTurn: overrides.evolvedThisTurn ?? false,
     shellUsedThisTurn: overrides.shellUsedThisTurn ?? false,
-    evolutionHistory: overrides.evolutionHistory ?? [overrides.cardId]
+    evolutionHistory: overrides.evolutionHistory ?? [overrides.cardId],
+    revealed: overrides.revealed ?? true,
+    isHidden: overrides.isHidden ?? false
   };
 }
 
@@ -219,4 +221,52 @@ test('matchAttackVideoCard only matches attack events and prefers exact/longest 
     undefined
   );
 });
+
+test('getAttackPreview redirects off-lane attack onto surviving defender when allEnemyBoard is non-empty', () => {
+  const attacker = makeCreature({ cardId: 'ignis_001', slot: 0 });
+  const centerDefender = makeCreature({ cardId: 'nympha_001', slot: 1 });
+  const preview = getAttackPreview(attacker, null, [null, centerDefender, null]);
+  assert.equal(preview.isDirectCore, false);
+  assert.equal(preview.outgoing, 1); // 2 base - 1 Fire vs Water resistance
+});
+
+test('getAttackPreview and getCardPreviewOnCreature mask hidden enemy stats/elements/passives', () => {
+  const attacker = makeCreature({ cardId: 'ignis_005', slot: 0 }); // 3 ATK Fire
+  const hiddenDefender: FilteredBoardCreature = {
+    instanceId: 'c_hidden_0',
+    cardId: HIDDEN_CARD_ID,
+    slot: 0,
+    currentDef: 0,
+    maxDef: 0,
+    damageTaken: 0,
+    baseAttack: 0,
+    tempAttackBonus: 0,
+    tempDefBonus: 0,
+    permanentAttackBonus: 0,
+    permanentDefBonus: 0,
+    relics: [],
+    turnsOnBoard: 0,
+    hasAttackedThisTurn: false,
+    evolvedThisTurn: false,
+    shellUsedThisTurn: false,
+    evolutionHistory: [],
+    revealed: false,
+    isHidden: true
+  };
+
+  const atkPrev = getAttackPreview(attacker, hiddenDefender, [hiddenDefender, null, null]);
+  assert.equal(atkPrev.isDirectCore, false);
+  assert.equal(atkPrev.defenderKilled, false);
+  assert.equal(atkPrev.shortLabel, '⚔ ? (Oculta)');
+  assert.equal(atkPrev.triggers.some((t) => t.label === 'Carta oculta'), true);
+
+  const lancePrev = getCardPreviewOnCreature(CARD_MAP['spell_001'], hiddenDefender, 'ai');
+  assert.equal(lancePrev?.badge, '-2 ?');
+  assert.equal(lancePrev?.tone, 'damage');
+
+  const ashPrev = getCardPreviewOnCreature(CARD_MAP['spell_002'], hiddenDefender, 'ai');
+  assert.equal(ashPrev?.badge, '-1 ?');
+  assert.equal(ashPrev?.tone, 'damage');
+});
+
 

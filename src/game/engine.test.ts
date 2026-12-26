@@ -8,7 +8,9 @@ import {
   createOnlineGameState,
   createPlayerView,
   computeNextAiAction,
+  discardCardFromHand,
   summonCreature,
+  swapCardInHand,
   evolveCreature,
   endTurn,
   resolveAttack,
@@ -19,6 +21,7 @@ import {
   getCreatureAttack
 } from './engine';
 import {
+  HIDDEN_CARD_ID,
   getDifficultyForLevel,
   getLevelFromXp,
   validateDeck
@@ -259,7 +262,8 @@ test('leveled bot algorithm scales with player level and plays smarter lines at 
       hasAttackedThisTurn: false,
       evolvedThisTurn: false,
       shellUsedThisTurn: false,
-      evolutionHistory: ['nympha_001']
+      evolutionHistory: ['nympha_001'],
+      revealed: true
     },
     null,
     null
@@ -303,59 +307,85 @@ test('createPlayerView provides sorted unordered deckRemaining and public discar
   assert.equal('deckRemaining' in p1View.opponent, false);
 });
 
-test('Turn 1 energy symmetry gives both sides 2 energy on their first turn and emits buff event on cinder_fury kill', () => {
+test('Turn 1 defense deploys opening defender without accumulating energy and emits buff event on cinder_fury kill', () => {
   let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
   assert.equal(state.players.player.coreHp, 30);
   assert.equal(state.players.ai.coreHp, 30);
   assert.equal(state.players.player.energy, 2);
   assert.equal(state.players.player.maxEnergy, 2);
-  assert.equal(state.players.ai.hand.length, 4);
 
-  // Ending Player 1's first turn grants AI 2/2 energy and 1 draw (5 cards)
+  // Opponent starts Turn 1 with a defending creature in slot 1 (using its Turn-1 energy budget)
+  const defender = state.players.ai.board[1];
+  assert.ok(defender, 'AI must deploy a Turn-1 defender');
+  const defenderCost = CARD_MAP[defender!.cardId]!.cost;
+  assert.equal(state.players.ai.hand.length, 3);
+  assert.equal(state.players.ai.energy, Math.max(0, 2 - defenderCost));
+
+  // Ending Player 1's first turn does NOT grant extra accumulated energy to AI on Turn 1, and refills AI hand to 4
   const aiTurn = endTurn(state);
-  assert.equal(aiTurn.players.ai.energy, 2);
+  assert.equal(aiTurn.turn, 1);
+  assert.equal(aiTurn.activeSide, 'ai');
+  assert.equal(aiTurn.players.ai.energy, Math.max(0, 2 - defenderCost));
   assert.equal(aiTurn.players.ai.maxEnergy, 2);
-  assert.equal(aiTurn.players.ai.hand.length, 5);
+  assert.equal(aiTurn.players.ai.hand.length, 4);
+
+  // Ending AI Turn 1 transitions cleanly to Player Turn 2 with 3/3 energy and refilled hand
+  const p2Turn = endTurn(aiTurn);
+  assert.equal(p2Turn.turn, 2);
+  assert.equal(p2Turn.activeSide, 'player');
+  assert.equal(p2Turn.players.player.energy, 3);
+  assert.equal(p2Turn.players.player.maxEnergy, 3);
+  assert.equal(p2Turn.players.player.hand.length, 4);
 
   // Cinder Fury kill emits clean 'buff' event kind
-  state.players.player.board[0] = {
-    instanceId: 'p_fox',
-    cardId: 'ignis_006', // Raposa de Enxofre (5 ATK, cinder_fury)
-    slot: 0,
-    currentDef: 3,
-    maxDef: 3,
-    damageTaken: 0,
-    baseAttack: 5,
-    tempAttackBonus: 0,
-    tempDefBonus: 0,
-    permanentAttackBonus: 0,
-    permanentDefBonus: 0,
-    relics: [],
-    turnsOnBoard: 1,
-    hasAttackedThisTurn: false,
-    evolvedThisTurn: false,
-    shellUsedThisTurn: false,
-    evolutionHistory: ['ignis_005', 'ignis_006']
-  };
-  state.players.ai.board[0] = {
-    instanceId: 'a_target',
-    cardId: 'ignis_001', // 3 DEF
-    slot: 0,
-    currentDef: 3,
-    maxDef: 3,
-    damageTaken: 0,
-    baseAttack: 1,
-    tempAttackBonus: 0,
-    tempDefBonus: 0,
-    permanentAttackBonus: 0,
-    permanentDefBonus: 0,
-    relics: [],
-    turnsOnBoard: 1,
-    hasAttackedThisTurn: false,
-    evolvedThisTurn: false,
-    shellUsedThisTurn: false,
-    evolutionHistory: ['ignis_001']
-  };
+  state.players.player.board = [
+    {
+      instanceId: 'p_fox',
+      cardId: 'ignis_006', // Raposa de Enxofre (5 ATK, cinder_fury)
+      slot: 0,
+      currentDef: 3,
+      maxDef: 3,
+      damageTaken: 0,
+      baseAttack: 5,
+      tempAttackBonus: 0,
+      tempDefBonus: 0,
+      permanentAttackBonus: 0,
+      permanentDefBonus: 0,
+      relics: [],
+      turnsOnBoard: 1,
+      hasAttackedThisTurn: false,
+      evolvedThisTurn: false,
+      shellUsedThisTurn: false,
+      evolutionHistory: ['ignis_005', 'ignis_006'],
+      revealed: true
+    },
+    null,
+    null
+  ];
+  state.players.ai.board = [
+    {
+      instanceId: 'a_target',
+      cardId: 'ignis_001', // 3 DEF
+      slot: 0,
+      currentDef: 3,
+      maxDef: 3,
+      damageTaken: 0,
+      baseAttack: 1,
+      tempAttackBonus: 0,
+      tempDefBonus: 0,
+      permanentAttackBonus: 0,
+      permanentDefBonus: 0,
+      relics: [],
+      turnsOnBoard: 1,
+      hasAttackedThisTurn: false,
+      evolvedThisTurn: false,
+      shellUsedThisTurn: false,
+      evolutionHistory: ['ignis_001'],
+      revealed: true
+    },
+    null,
+    null
+  ];
 
   const atk = resolveAttack(state, 'player', 0);
   assert.equal(atk.ok, true);
@@ -371,6 +401,7 @@ function makeTestCreature(cardId: string, slot: number, overrides: Partial<{
   permanentAttackBonus: number;
   tempAttackBonus: number;
   shellUsedThisTurn: boolean;
+  revealed: boolean;
 }> = {}) {
   const def = CARD_MAP[cardId]!;
   const maxDef = overrides.maxDef ?? (def.defense ?? 1);
@@ -392,7 +423,8 @@ function makeTestCreature(cardId: string, slot: number, overrides: Partial<{
     hasAttackedThisTurn: false,
     evolvedThisTurn: false,
     shellUsedThisTurn: overrides.shellUsedThisTurn ?? false,
-    evolutionHistory: [cardId]
+    evolutionHistory: [cardId],
+    revealed: overrides.revealed ?? true
   };
 }
 
@@ -585,3 +617,182 @@ test('Stat sync regression: equipRelic and tide_shield_2 sync currentDef immedia
     true
   );
 });
+
+test('Configurable hand size (3, 4, 5) completes hand each turn and Turn-1 defender shields Core from off-lane attacks', () => {
+  for (const handSize of [3, 4, 5] as const) {
+    let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), handSize);
+    assert.equal(state.targetHandSize, handSize);
+    assert.equal(state.players.player.hand.length, handSize);
+    assert.ok(state.players.ai.board[1], `Turn 1 AI defender must be present for handSize=${handSize}`);
+
+    // Summon creature in slot 0 and attack: must redirect to AI's Turn-1 defender in slot 1 (Core untouched!)
+    const creatureIdx = state.players.player.hand.findIndex((id) => CARD_MAP[id]?.category === 'creature' && (CARD_MAP[id]?.cost ?? 99) <= 2);
+    assert.ok(creatureIdx >= 0);
+    const s = summonCreature(state, 'player', creatureIdx, 0);
+    assert.equal(s.ok, true);
+    assert.equal(s.state.players.player.hand.length, handSize - 1);
+
+    const atk = resolveAttack(s.state, 'player', 0);
+    assert.equal(atk.ok, true);
+    assert.equal(atk.retaliation, 0);
+    assert.equal(atk.state.players.ai.coreHp, 30, 'Enemy Core must stay protected while any defender stands');
+
+    // Cycle back to Player Turn 2 -> hand must refill exactly up to configured handSize
+    const aiTurn = endTurn(atk.state);
+    assert.equal(aiTurn.players.ai.hand.length, handSize);
+    const p2Turn = endTurn(aiTurn);
+    assert.equal(p2Turn.players.player.hand.length, handSize);
+  }
+});
+
+test('discardCardFromHand and swapCardInHand enforce costs/guards and help bot cycle dead hands', () => {
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  state.players.player.hand = ['relic_001', 'spell_001', 'spell_003', 'ignis_001'];
+  state.players.player.deck = ['nympha_001', 'ignis_005'];
+  state.players.player.energy = 3;
+
+  // Swap relic_001 (cost 2 energy -> 1 left, draws front deck card 'nympha_001')
+  const swapped = swapCardInHand(state, 'player', 0);
+  assert.equal(swapped.ok, true);
+  assert.equal(swapped.discardedCardId, 'relic_001');
+  assert.equal(swapped.drawnCardId, 'nympha_001');
+  assert.equal(swapped.state.players.player.energy, 1);
+  assert.equal(swapped.state.players.player.discard.includes('relic_001'), true);
+  assert.equal(swapped.state.players.player.hand.includes('nympha_001'), true);
+
+  // Insufficient energy for swap (cost 2), but enough for discard (cost 1)
+  const swapFail = swapCardInHand(swapped.state, 'player', 0);
+  assert.equal(swapFail.ok, false);
+
+  const discarded = discardCardFromHand(swapped.state, 'player', 0);
+  assert.equal(discarded.ok, true);
+  assert.equal(discarded.state.players.player.energy, 0);
+  assert.equal(discarded.state.players.player.hand.length, 3);
+  assert.equal(discarded.state.players.player.discard.includes('spell_001'), true);
+
+  // Combat phase rejects discard & swap
+  const combatState = { ...state, phase: 'combat' as const };
+  assert.equal(discardCardFromHand(combatState, 'player', 0).ok, false);
+  assert.equal(swapCardInHand(combatState, 'player', 0).ok, false);
+
+  // Bot stuck with only dead relics/buffs on empty board chooses swap (with >=2 energy) or discard (with 1 energy)
+  const stuckAi = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  stuckAi.activeSide = 'ai';
+  stuckAi.phase = 'summon';
+  stuckAi.players.ai.board = [null, null, null];
+  stuckAi.players.ai.hand = ['relic_001', 'spell_003'];
+  stuckAi.players.ai.deck = ['nympha_001'];
+  stuckAi.players.ai.energy = 2;
+  assert.equal(computeNextAiAction(stuckAi, 'intermediario').type, 'swap');
+
+  stuckAi.players.ai.energy = 1;
+  assert.equal(computeNextAiAction(stuckAi, 'intermediario').type, 'discard');
+});
+
+test('Hidden board placement: summonCreature & opening defender start face-down until acting, taking spell impact, or evolving', () => {
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+
+  // AI Turn-1 opening defender starts hidden from player
+  const aiDefender = state.players.ai.board[1];
+  assert.ok(aiDefender);
+  assert.equal(aiDefender.revealed, false);
+
+  // Player view masks AI opening defender completely while keeping AI view full
+  const pViewInit = createPlayerView(state, 'player');
+  const maskedAiDef = pViewInit.opponent.board[1];
+  assert.ok(maskedAiDef);
+  assert.equal(maskedAiDef.cardId, HIDDEN_CARD_ID);
+  assert.equal(maskedAiDef.isHidden, true);
+  assert.equal(maskedAiDef.revealed, false);
+  assert.equal(maskedAiDef.baseAttack, 0);
+  assert.equal(maskedAiDef.currentDef, 0);
+  assert.equal(maskedAiDef.maxDef, 0);
+  assert.deepEqual(maskedAiDef.relics, []);
+  assert.deepEqual(maskedAiDef.evolutionHistory, []);
+
+  // Player summons ignis_001 -> starts hidden (`revealed: false`)
+  state.players.player.hand = ['ignis_001', 'relic_001', 'spell_001', 'spell_002'];
+  state.players.player.energy = 10;
+  const s = summonCreature(state, 'player', 0, 0);
+  assert.equal(s.ok, true);
+  state = s.state;
+  assert.equal(state.players.player.board[0]?.revealed, false);
+  assert.equal(state.log[0].text.includes('Ignis'), true);
+  assert.equal(state.log[0].hiddenText?.includes('carta oculta'), true);
+
+  // Owner still sees real stats; Opponent (ai) sees card back & sanitized log
+  const ownerView = createPlayerView(state, 'player');
+  assert.equal(ownerView.me.board[0]?.cardId, 'ignis_001');
+  assert.equal(ownerView.me.board[0]?.revealed, false);
+  assert.equal(ownerView.me.board[0]?.isHidden, false);
+
+  const oppView = createPlayerView(state, 'ai');
+  assert.equal(oppView.opponent.board[0]?.cardId, HIDDEN_CARD_ID);
+  assert.equal(oppView.opponent.board[0]?.isHidden, true);
+  assert.equal(oppView.log[0].text.includes('Ignis'), false);
+  assert.equal(oppView.log[0].text.includes('oculta'), true);
+
+  // Equipping a relic keeps player creature hidden until action
+  const rel = equipRelic(state, 'player', 0, 0);
+  assert.equal(rel.ok, true);
+  state = rel.state;
+  assert.equal(state.players.player.board[0]?.revealed, false);
+  const oppAfterRelic = createPlayerView(state, 'ai');
+  assert.equal(oppAfterRelic.opponent.board[0]?.cardId, HIDDEN_CARD_ID);
+  assert.deepEqual(oppAfterRelic.opponent.board[0]?.relics, []);
+
+  // Attacking reveals BOTH hidden attacker AND hidden defending blocker
+  const atk = resolveAttack(state, 'player', 0);
+  assert.equal(atk.ok, true);
+  state = atk.state;
+  assert.equal(state.players.player.board[0]?.revealed, true);
+  assert.equal(state.log.some((ev) => ev.kind === 'reveal' && ev.side === 'player'), true);
+  // Note: AI defender might survive or die; if it survived, it is revealed, and either way a reveal event was logged if AI slot had a hidden card
+  assert.equal(state.log.some((ev) => ev.kind === 'reveal' && ev.side === 'ai'), true);
+
+  // Direct damage spell reveals surviving hidden enemy creature
+  let spellState = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  spellState.players.player.hand = ['spell_001', 'spell_002'];
+  spellState.players.player.energy = 8;
+  spellState.players.ai.board = [
+    makeTestCreature('ignis_007', 0, { revealed: false }), // 4 DEF
+    makeTestCreature('nympha_001', 1, { revealed: false }), // 4 DEF
+    null
+  ];
+  const spSingle = castSpell(spellState, 'player', 0, 'ai', 0);
+  assert.equal(spSingle.ok, true);
+  assert.equal(spSingle.state.players.ai.board[0]?.revealed, true);
+  assert.equal(spSingle.state.players.ai.board[1]?.revealed, false); // untouched stays hidden
+
+  const spAoe = castSpell(spSingle.state, 'player', 0, 'ai');
+  assert.equal(spAoe.ok, true);
+  assert.equal(spAoe.state.players.ai.board[1]?.revealed, true);
+
+  // Evolving reveals hidden card
+  let evoState = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  evoState.players.player.board = [makeTestCreature('ignis_001', 0, { revealed: false }), null, null];
+  evoState.players.player.energy = 8;
+  const evo = evolveCreature(evoState, 'player', 0, 'ignis_002');
+  assert.equal(evo.ok, true);
+  assert.equal(evo.state.players.player.board[0]?.revealed, true);
+});
+
+test('Bot AI does not snoop stats/elements of unrevealed player cards when picking actions', () => {
+  const state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  state.activeSide = 'ai';
+  state.phase = 'summon';
+  state.players.ai.energy = 4;
+  state.players.ai.hand = ['spell_001']; // direct_damage_2 (cost 2)
+  state.players.ai.board = [makeTestCreature('nympha_001', 0, { revealed: true }), null, null];
+
+  // Player has a hidden 2-DEF creature in slot 0 and a revealed 2-DEF creature in slot 2
+  const hiddenTarget = makeTestCreature('ignis_001', 0, { maxDef: 2, currentDef: 2, revealed: false });
+  const revealedTarget = makeTestCreature('ignis_001', 2, { maxDef: 2, currentDef: 2, revealed: true });
+  state.players.player.board = [hiddenTarget, null, revealedTarget];
+
+  // Even Mestre AI should pick the confirmed 2-DEF kill on revealed slot 2 rather than cheating on hidden slot 0
+  const action = computeNextAiAction(state, 'mestre');
+  assert.equal(action.type, 'spell');
+  assert.equal(action.targetSlot, 2);
+});
+

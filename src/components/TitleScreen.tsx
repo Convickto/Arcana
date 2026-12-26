@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { HERO_ART } from '../data/cards';
+import { VALID_HAND_SIZES, type HandSizeOption } from '../shared/protocol';
 
 export type AppScreen = 'title' | 'arena' | 'analysis' | 'simulator' | 'encyclopedia' | 'deckbuilder';
 
@@ -7,6 +8,8 @@ interface TitleScreenProps {
   discoveredCount: number;
   matchesWon: number;
   playerLevel: number;
+  handSize: HandSizeOption;
+  onHandSizeChange: (size: HandSizeOption) => void;
   onOpenLobby: () => void;
   onStartLocal: () => void;
   onNavigate: (screen: AppScreen) => void;
@@ -16,6 +19,8 @@ export function TitleScreen({
   discoveredCount,
   matchesWon,
   playerLevel,
+  handSize,
+  onHandSizeChange,
   onOpenLobby,
   onStartLocal,
   onNavigate
@@ -127,6 +132,33 @@ export function TitleScreen({
             >
               Análise GDD 0.1
             </button>
+          </div>
+
+          {/* Hand size config strip (3, 4, or 5 cards refilled every turn) */}
+          <div className="mt-4 flex flex-wrap items-center gap-2.5 text-xs text-[#C7BCAA]">
+            <span className="font-medium text-[#D4CEC2]">Cartas na mão por turno:</span>
+            <div
+              role="group"
+              aria-label="Tamanho da mão por turno"
+              data-testid="title-hand-size-group"
+              className="inline-flex rounded-lg border border-white/15 bg-[#0C1018]/85 p-0.5"
+            >
+              {VALID_HAND_SIZES.map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  data-testid={`title-hand-size-${sz}`}
+                  onClick={() => onHandSizeChange(sz)}
+                  className={`min-h-[30px] rounded-md px-2.5 font-mono text-xs font-semibold transition-colors ${
+                    handSize === sz
+                      ? 'bg-[#D4A359] text-[#0B0E14]'
+                      : 'text-[#B8B0A0] hover:text-[#F6F0E4]'
+                  }`}
+                >
+                  {sz}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Secondary mobile-friendly links (>= 44px touch height) */}
