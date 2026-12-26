@@ -17,4 +17,4 @@ class_name = "MatchRoom"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["Matchmaker", "MatchRoom"]
+new_sqlite_classes = ["Matchmaker", "MatchRoom"]
