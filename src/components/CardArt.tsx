@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import type { CardDef } from '../data/cards';
 import { ELEMENTS } from '../data/elements';
 import { getPreloadedVideoSrc } from '../game/videoPreload';
+import { resolveAssetUrl } from '../utils/assets';
 
 interface CardArtProps {
   card: CardDef;
@@ -36,9 +37,10 @@ export const CardArt = memo(function CardArt({
   const el = ELEMENTS[card.element];
 
   const showVideo = Boolean(playVideo && card.videoPath && !videoFailed);
-  const resolvedVideoSrc = card.videoPath ? getPreloadedVideoSrc(card.videoPath) : undefined;
+  const resolvedImgSrc = card.imagePath ? resolveAssetUrl(card.imagePath) : undefined;
+  const resolvedVideoSrc = card.videoPath ? resolveAssetUrl(getPreloadedVideoSrc(card.videoPath)) : undefined;
   const cropCls = card.videoCropTop ? 'origin-bottom scale-[1.16]' : '';
-  const showStaticImg = Boolean(card.imagePath && !imgFailed && (!videoOnly || !showVideo));
+  const showStaticImg = Boolean(resolvedImgSrc && !imgFailed && (!videoOnly || !showVideo));
 
   const notifyReady = () => {
     setVideoReady(true);
@@ -71,7 +73,7 @@ export const CardArt = memo(function CardArt({
       <div className={`relative overflow-hidden bg-[#0E131D] ${className}`}>
         {showStaticImg && (
           <img
-            src={card.imagePath}
+            src={resolvedImgSrc}
             alt={`Ilustração de ${card.name}`}
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
@@ -82,7 +84,7 @@ export const CardArt = memo(function CardArt({
           <video
             ref={videoRef}
             src={resolvedVideoSrc}
-            poster={videoOnly ? undefined : card.imagePath}
+            poster={videoOnly ? undefined : resolvedImgSrc}
             autoPlay
             muted
             playsInline

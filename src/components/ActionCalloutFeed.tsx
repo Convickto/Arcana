@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef } from 'react';
 import { ArrowRight, Flame, Heart, Shield, Sparkles, Swords, Zap } from 'lucide-react';
 import { HERO_ART } from '../data/cards';
+import { resolveAssetUrl } from '../utils/assets';
 import type { ActionCallout, CalloutTone } from '../game/combatPreview';
 import { CardArt } from './CardArt';
 
@@ -163,7 +164,7 @@ export const ActionCalloutFeed = memo(function ActionCalloutFeed({ callout, supp
             <div className="flex flex-col items-center gap-0.5">
               <div className={`h-12 w-12 sm:h-15 sm:w-15 overflow-hidden rounded-xl border ${st.border} bg-[#090C12] shadow-lg`}>
                 <img
-                  src={HERO_ART.cardBack}
+                  src={resolveAssetUrl(HERO_ART.cardBack)}
                   alt="Carta oculta"
                   className="h-full w-full object-cover object-center"
                 />
@@ -208,7 +209,7 @@ export const ActionCalloutFeed = memo(function ActionCalloutFeed({ callout, supp
                 >
                   {callout.showTargetCardBack || !callout.targetCard ? (
                     <img
-                      src={HERO_ART.cardBack}
+                      src={resolveAssetUrl(HERO_ART.cardBack)}
                       alt="Carta oculta"
                       className="h-full w-full object-cover object-center"
                     />

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { BookOpen, Layers, Trash2, X } from 'lucide-react';
 import { CARD_MAP, HERO_ART, type CardDef } from '../data/cards';
+import { resolveAssetUrl } from '../utils/assets';
 import { ELEMENT_MATRIX, ELEMENT_ORDER, ELEMENTS } from '../data/elements';
 import type { FilteredGameView } from '../shared/protocol';
 
@@ -276,7 +277,7 @@ export function ArenaInfoModal({
                 </div>
                 <div className="sm:col-span-2 flex items-center gap-3 rounded-xl border border-[#D4A359]/30 bg-[#141A26] p-3">
                   <img
-                    src={HERO_ART.cardBack}
+                    src={resolveAssetUrl(HERO_ART.cardBack)}
                     alt="Verso das cartas ARCANA"
                     className="h-14 w-20 shrink-0 rounded-md border border-[#D4A359]/50 object-cover object-center"
                   />

@@ -1,4 +1,5 @@
 import type { CardDef } from '../data/cards';
+import { resolveAssetUrl } from '../utils/assets';
 
 const blobUrlCache = new Map<string, string>();
 const inflightCache = new Map<string, Promise<string>>();
@@ -55,7 +56,7 @@ export function preloadVideo(videoPath: string): Promise<string> {
     return Promise.resolve(videoPath);
   }
 
-  const task = fetch(videoPath, { cache: 'force-cache' })
+  const task = fetch(resolveAssetUrl(videoPath), { cache: 'force-cache' })
     .then((res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.blob();

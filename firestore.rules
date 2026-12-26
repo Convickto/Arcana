@@ -1,0 +1,249 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Hardened Helpers ----
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isOwner(userId) && request.auth.token.email_verified == true;
+    }
+
+    // ---- Validation Blueprint: UserProfile ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'nickname',
+          'xp',
+          'discoveredIds',
+          'matchesPlayed',
+          'matchesWon',
+          'totalEvolutions',
+          'activeDeck',
+          'deckRuleSize',
+          'aiDeckType',
+          'difficultySetting',
+          'animationSpeed',
+          'handSize',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'nickname',
+          'xp',
+          'discoveredIds',
+          'matchesPlayed',
+          'matchesWon',
+          'totalEvolutions',
+          'activeDeck',
+          'deckRuleSize',
+          'aiDeckType',
+          'difficultySetting',
+          'animationSpeed',
+          'handSize',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.nickname is string
+        && data.nickname.size() >= 1
+        && data.nickname.size() <= 18
+        && data.xp is int
+        && data.xp >= 0
+        && data.xp <= 10000000
+        && data.discoveredIds is list
+        && data.discoveredIds.size() <= 30
+        && (data.discoveredIds.size() == 0 || data.discoveredIds[0] is string)
+        && data.matchesPlayed is int
+        && data.matchesPlayed >= 0
+        && data.matchesPlayed <= 1000000
+        && data.matchesWon is int
+        && data.matchesWon >= 0
+        && data.matchesWon <= data.matchesPlayed
+        && data.totalEvolutions is int
+        && data.totalEvolutions >= 0
+        && data.totalEvolutions <= 10000000
+        && data.activeDeck is list
+        && data.activeDeck.size() >= 20
+        && data.activeDeck.size() <= 36
+        && data.activeDeck[0] is string
+        && data.deckRuleSize in [30, 36]
+        && data.aiDeckType in ['control', 'aggro']
+        && data.difficultySetting in ['auto', 'iniciante', 'intermediario', 'avancado', 'mestre']
+        && data.animationSpeed in ['rapido', 'normal', 'instantaneo']
+        && data.handSize in [3, 4, 5]
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Validation Blueprint: MatchRecord ----
+    function isValidMatchRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'mode',
+          'opponentName',
+          'difficulty',
+          'result',
+          'turns',
+          'playerCoreHp',
+          'opponentCoreHp',
+          'evolutions',
+          'cardsPlayed',
+          'damageDealt',
+          'creaturesDefeated',
+          'handSize',
+          'xpGained',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'mode',
+          'opponentName',
+          'difficulty',
+          'result',
+          'turns',
+          'playerCoreHp',
+          'opponentCoreHp',
+          'evolutions',
+          'cardsPlayed',
+          'damageDealt',
+          'creaturesDefeated',
+          'handSize',
+          'xpGained',
+          'createdAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.mode in ['local', 'online']
+        && data.opponentName is string
+        && data.opponentName.size() >= 1
+        && data.opponentName.size() <= 24
+        && data.difficulty in ['iniciante', 'intermediario', 'avancado', 'mestre', 'online']
+        && data.result in ['victory', 'defeat']
+        && data.turns is int
+        && data.turns >= 1
+        && data.turns <= 200
+        && data.playerCoreHp is int
+        && data.playerCoreHp >= 0
+        && data.playerCoreHp <= 30
+        && data.opponentCoreHp is int
+        && data.opponentCoreHp >= 0
+        && data.opponentCoreHp <= 30
+        && data.evolutions is int
+        && data.evolutions >= 0
+        && data.evolutions <= 100
+        && data.cardsPlayed is int
+        && data.cardsPlayed >= 0
+        && data.cardsPlayed <= 300
+        && data.damageDealt is int
+        && data.damageDealt >= 0
+        && data.damageDealt <= 500
+        && data.creaturesDefeated is int
+        && data.creaturesDefeated >= 0
+        && data.creaturesDefeated <= 100
+        && data.handSize in [3, 4, 5]
+        && data.xpGained is int
+        && data.xpGained >= 0
+        && data.xpGained <= 2000
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Private User Profile & Progress ----
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update profile & match preferences
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'nickname',
+            'difficultySetting',
+            'animationSpeed',
+            'handSize',
+            'updatedAt'
+          ]) ||
+          // Action: Save active deck configuration
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'activeDeck',
+            'deckRuleSize',
+            'aiDeckType',
+            'updatedAt'
+          ]) ||
+          // Action: Record match progress / merge local progress on login
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'xp',
+              'discoveredIds',
+              'matchesPlayed',
+              'matchesWon',
+              'totalEvolutions',
+              'updatedAt'
+            ])
+            && incoming().xp >= existing().xp
+            && incoming().matchesPlayed >= existing().matchesPlayed
+            && incoming().matchesWon >= existing().matchesWon
+            && incoming().totalEvolutions >= existing().totalEvolutions
+          ) ||
+          // Action: Unlock encyclopedia cards
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'discoveredIds',
+            'updatedAt'
+          ])
+        );
+      allow delete: if false;
+
+      // ---- Append-Only Private Match History ----
+      match /matches/{matchId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(matchId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(matchId)
+          && isValidMatchRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}

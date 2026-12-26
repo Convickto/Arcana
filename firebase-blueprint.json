@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil privado do jogador e progresso persistido de ARCANA (XP, vitórias, cartas descobertas, deck ativo e preferências).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID do usuário autenticado no Firebase Auth.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Nome exibido do jogador na arena.",
+          "minLength": 1,
+          "maxLength": 18
+        },
+        "xp": {
+          "type": "number",
+          "description": "Experiência acumulada do jogador (nível calculado a cada 150 XP)."
+        },
+        "discoveredIds": {
+          "type": "array",
+          "description": "Lista limitada (máx. 30) dos IDs de cartas descobertas."
+        },
+        "matchesPlayed": {
+          "type": "number",
+          "description": "Total de partidas concluídas."
+        },
+        "matchesWon": {
+          "type": "number",
+          "description": "Total de vitórias."
+        },
+        "totalEvolutions": {
+          "type": "number",
+          "description": "Total acumulado de evoluções realizadas."
+        },
+        "activeDeck": {
+          "type": "array",
+          "description": "IDs das cartas no grimório ativo (20 a 36 cartas)."
+        },
+        "deckRuleSize": {
+          "type": "number",
+          "description": "Tamanho configurado do grimório (30 ou 36).",
+          "enum": [30, 36]
+        },
+        "aiDeckType": {
+          "type": "string",
+          "description": "Estilo do grimório do computador.",
+          "enum": ["control", "aggro"]
+        },
+        "difficultySetting": {
+          "type": "string",
+          "description": "Dificuldade selecionada para partidas locais.",
+          "enum": ["auto", "iniciante", "intermediario", "avancado", "mestre"]
+        },
+        "animationSpeed": {
+          "type": "string",
+          "description": "Velocidade das animações de combate.",
+          "enum": ["rapido", "normal", "instantaneo"]
+        },
+        "handSize": {
+          "type": "number",
+          "description": "Quantidade de cartas na mão completadas por turno (3, 4 ou 5).",
+          "enum": [3, 4, 5]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação gerado pelo servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização gerado pelo servidor."
+        }
+      },
+      "required": [
+        "ownerId",
+        "nickname",
+        "xp",
+        "discoveredIds",
+        "matchesPlayed",
+        "matchesWon",
+        "totalEvolutions",
+        "activeDeck",
+        "deckRuleSize",
+        "aiDeckType",
+        "difficultySetting",
+        "animationSpeed",
+        "handSize",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Registro imutável de uma partida finalizada no histórico privado do jogador.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID do usuário dono do registro.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "description": "Modo de jogo.",
+          "enum": ["local", "online"]
+        },
+        "opponentName": {
+          "type": "string",
+          "description": "Nome do oponente ou nível do bot.",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "difficulty": {
+          "type": "string",
+          "description": "Dificuldade da partida.",
+          "enum": ["iniciante", "intermediario", "avancado", "mestre", "online"]
+        },
+        "result": {
+          "type": "string",
+          "description": "Resultado final.",
+          "enum": ["victory", "defeat"]
+        },
+        "turns": {
+          "type": "number",
+          "description": "Duração em turnos."
+        },
+        "playerCoreHp": {
+          "type": "number",
+          "description": "Vida final do Núcleo do jogador."
+        },
+        "opponentCoreHp": {
+          "type": "number",
+          "description": "Vida final do Núcleo adversário."
+        },
+        "evolutions": {
+          "type": "number",
+          "description": "Evoluções realizadas na partida."
+        },
+        "cardsPlayed": {
+          "type": "number",
+          "description": "Cartas jogadas na partida."
+        },
+        "damageDealt": {
+          "type": "number",
+          "description": "Dano total causado na partida."
+        },
+        "creaturesDefeated": {
+          "type": "number",
+          "description": "Criaturas adversárias derrotadas."
+        },
+        "handSize": {
+          "type": "number",
+          "description": "Tamanho configurado da mão por turno.",
+          "enum": [3, 4, 5]
+        },
+        "xpGained": {
+          "type": "number",
+          "description": "Experiência ganha na partida."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de encerramento gerado pelo servidor."
+        }
+      },
+      "required": [
+        "ownerId",
+        "mode",
+        "opponentName",
+        "difficulty",
+        "result",
+        "turns",
+        "playerCoreHp",
+        "opponentCoreHp",
+        "evolutions",
+        "cardsPlayed",
+        "damageDealt",
+        "creaturesDefeated",
+        "handSize",
+        "xpGained",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Documento privado com perfil, progresso, grimório ativo e preferências de um único jogador."
+    },
+    "/users/{userId}/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Subcoleção privada e somente-anexação (append-only) com o histórico de partidas concluídas pelo jogador."
+    }
+  }
+}

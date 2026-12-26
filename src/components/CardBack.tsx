@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { HERO_ART } from '../data/cards';
+import { resolveAssetUrl } from '../utils/assets';
 
 interface CardBackProps {
   size?: 'hand' | 'board' | 'detail';
@@ -53,7 +54,7 @@ export const CardBack = memo(function CardBack({
       }`}
     >
       <img
-        src={HERO_ART.cardBack}
+        src={resolveAssetUrl(HERO_ART.cardBack)}
         alt="Verso das cartas ARCANA"
         draggable={false}
         className="h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.03]"

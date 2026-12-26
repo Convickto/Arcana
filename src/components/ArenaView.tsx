@@ -81,6 +81,8 @@ import type { OnlineMatchClient } from '../game/onlineClient';
 import { arcanaAudio } from '../game/audio';
 import { triggerHaptic } from '../game/haptics';
 import type { AnimationSpeed } from '../game/persistence';
+import type { MatchSummaryInput } from '../game/cloudSyncModel';
+import { resolveAssetUrl } from '../utils/assets';
 import { collectMatchVideoPaths, preloadVideoUrls } from '../game/videoPreload';
 import { ActionCalloutFeed } from './ActionCalloutFeed';
 import { ArenaInfoModal, type ArenaInfoTab } from './ArenaInfoModal';
@@ -103,7 +105,12 @@ interface ArenaViewProps {
   animationSpeed?: AnimationSpeed;
   onAnimationSpeedChange?: (speed: AnimationSpeed) => void;
   onExitToTitle: () => void;
-  onProgressUpdate: (discoveredIds: string[], won: boolean, evolutions: number) => void;
+  onProgressUpdate: (
+    discoveredIds: string[],
+    won: boolean,
+    evolutions: number,
+    summary?: Omit<MatchSummaryInput, 'xpGained'>
+  ) => void;
 }
 
 interface CutInBanner {
@@ -1524,8 +1531,23 @@ export function ArenaView({
             ])
           )
         : game.discoveredInMatch;
-      onProgressUpdate(discovered, view.status === 'victory', view.myEvolutions);
-      if (view.status === 'victory') {
+      const won = view.status === 'victory';
+      const summary: Omit<MatchSummaryInput, 'xpGained'> = {
+        mode: isOnline ? 'online' : 'local',
+        opponentName: view.opponent.name || (isOnline ? 'Oponente Online' : 'Computador'),
+        difficulty: isOnline ? 'online' : localDifficulty,
+        result: won ? 'victory' : 'defeat',
+        turns: Math.max(1, view.turn),
+        playerCoreHp: Math.max(0, Math.min(30, view.me.coreHp)),
+        opponentCoreHp: Math.max(0, Math.min(30, view.opponent.coreHp)),
+        evolutions: view.myEvolutions,
+        cardsPlayed: isOnline ? Math.max(0, view.turn) : game.stats.playerCardsPlayed,
+        damageDealt: isOnline ? Math.max(0, 30 - view.opponent.coreHp) : game.stats.playerDamageDealt,
+        creaturesDefeated: isOnline ? 0 : game.stats.playerCreaturesDefeated,
+        handSize: view.handSize
+      };
+      onProgressUpdate(discovered, won, view.myEvolutions, summary);
+      if (won) {
         arcanaAudio.playVictory();
         triggerHaptic('victory');
         particleRef.current?.confettiVictory();
@@ -1536,12 +1558,21 @@ export function ArenaView({
     }
   }, [
     view.status,
+    view.turn,
+    view.handSize,
+    view.me.coreHp,
     view.me.hand,
     view.me.board,
+    view.opponent.name,
+    view.opponent.coreHp,
     view.opponent.board,
     view.myEvolutions,
     isOnline,
+    localDifficulty,
     game.discoveredInMatch,
+    game.stats.playerCardsPlayed,
+    game.stats.playerDamageDealt,
+    game.stats.playerCreaturesDefeated,
     onProgressUpdate
   ]);
 
@@ -2733,7 +2764,7 @@ export function ArenaView({
 
       {/* Arena Table Texture Backdrop */}
       <img
-        src={HERO_ART.arenaTable}
+        src={resolveAssetUrl(HERO_ART.arenaTable)}
         alt="Mesa arcana de duelo"
         referrerPolicy="no-referrer"
         className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55"

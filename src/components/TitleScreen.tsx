@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
+import { Cloud, History } from 'lucide-react';
 import { HERO_ART } from '../data/cards';
 import { VALID_HAND_SIZES, type HandSizeOption } from '../shared/protocol';
+import { resolveAssetUrl } from '../utils/assets';
 
 export type AppScreen = 'title' | 'arena' | 'analysis' | 'simulator' | 'encyclopedia' | 'deckbuilder';
 
@@ -9,6 +11,8 @@ interface TitleScreenProps {
   matchesWon: number;
   playerLevel: number;
   handSize: HandSizeOption;
+  isCloudSignedIn: boolean;
+  onOpenHistory: () => void;
   onHandSizeChange: (size: HandSizeOption) => void;
   onOpenLobby: () => void;
   onStartLocal: () => void;
@@ -20,6 +24,8 @@ export function TitleScreen({
   matchesWon,
   playerLevel,
   handSize,
+  isCloudSignedIn,
+  onOpenHistory,
   onHandSizeChange,
   onOpenLobby,
   onStartLocal,
@@ -40,9 +46,9 @@ export function TitleScreen({
     <div className="relative min-h-[100dvh] w-full overflow-hidden bg-[#0B0E14] text-[#F3EFE6]">
       {/* Full-bleed responsive key art: 9:16 vertical on mobile, 16:9 widescreen on sm+/desktop */}
       <picture className="pointer-events-none absolute inset-0 h-full w-full">
-        <source media="(min-width: 640px)" srcSet={HERO_ART.titleBg} />
+        <source media="(min-width: 640px)" srcSet={resolveAssetUrl(HERO_ART.titleBg)} />
         <img
-          src={HERO_ART.titleBgMobile}
+          src={resolveAssetUrl(HERO_ART.titleBgMobile)}
           alt="Soberano Ignis-Sol e Leviatã Nympha-Real se enfrentando sob o eclipse de ARCANA"
           referrerPolicy="no-referrer"
           className="h-full w-full object-cover object-top sm:object-right"
@@ -58,6 +64,20 @@ export function TitleScreen({
           <div className="flex items-center gap-3 tabular-nums">
             <span className="font-mono text-[#F4D38B] font-semibold">Nv. {playerLevel}</span>
             <span>Vitórias: {matchesWon}</span>
+            <button
+              type="button"
+              data-testid="btn-open-history"
+              onClick={onOpenHistory}
+              aria-label={isCloudSignedIn ? 'Conta sincronizada e histórico de partidas' : 'Entrar com Google e ver histórico'}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#0C1018]/80 px-2.5 text-[11px] font-medium text-[#E6DFD2] transition-colors hover:border-[#D4A359]/70 hover:text-[#F4D38B]"
+            >
+              {isCloudSignedIn ? (
+                <Cloud className="h-3.5 w-3.5 text-[#7FE0A1]" />
+              ) : (
+                <History className="h-3.5 w-3.5 text-[#D4A359]" />
+              )}
+              <span>{isCloudSignedIn ? 'Nuvem' : 'Conta / Histórico'}</span>
+            </button>
           </div>
         </div>
 

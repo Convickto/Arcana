@@ -1,6 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
-import { BookOpen, FlaskConical, Layers, Library } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { BookOpen, Cloud, FlaskConical, History, Layers, Library } from 'lucide-react';
 import { CARD_CATALOG } from './data/cards';
+import { auth } from './firebase';
+import {
+  loadOrSyncCloudProfile,
+  recordMatchAndProgressToCloud,
+  saveDeckToCloud,
+  saveDiscoveredCardsToCloud,
+  saveProfilePreferencesToCloud,
+  signInWithGoogleCloud,
+  signOutFromCloud,
+  type MatchSummaryInput
+} from './game/cloudSync';
 import {
   getPlayerLevel,
   loadProgress,
@@ -19,6 +31,7 @@ import {
 import type { OnlineMatchClient } from './game/onlineClient';
 import { TitleScreen, type AppScreen } from './components/TitleScreen';
 import { MatchLobbyModal } from './components/MatchLobbyModal';
+import { MatchHistoryModal } from './components/MatchHistoryModal';
 import { ArenaView } from './components/ArenaView';
 import { AnalysisView } from './components/AnalysisView';
 import { SimulatorView } from './components/SimulatorView';
@@ -51,13 +64,65 @@ export default function App() {
 
   const [progress, setProgress] = useState<PersistentProgress>(() => loadProgress());
   const [lobbyOpen, setLobbyOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [matchConfig, setMatchConfig] = useState<MatchConfig | null>(null);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const progressRef = useRef<PersistentProgress>(progress);
+
+  useEffect(() => {
+    progressRef.current = progress;
+  }, [progress]);
 
   const playerLevel = getPlayerLevel(progress);
 
   useEffect(() => {
     saveProgress(progress);
   }, [progress]);
+
+  // Listen to Firebase Auth state & sync player profile on sign-in
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      if (!user) return;
+      setCloudSyncing(true);
+      setAuthError(null);
+      void loadOrSyncCloudProfile(user.uid, progressRef.current)
+        .then((merged) => {
+          setProgress(merged);
+        })
+        .catch(() => {
+          setAuthError('Não foi possível sincronizar agora; seus dados seguem salvos localmente.');
+        })
+        .finally(() => {
+          setCloudSyncing(false);
+        });
+    });
+    return unsubscribe;
+  }, []);
+
+  const handleSignIn = useCallback(async () => {
+    setAuthError(null);
+    setCloudSyncing(true);
+    try {
+      await signInWithGoogleCloud();
+    } catch {
+      setAuthError('Login cancelado ou bloqueado pelo navegador. Tente novamente.');
+      setCloudSyncing(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setAuthError(null);
+    try {
+      await signOutFromCloud();
+    } catch {
+      setAuthError('Não foi possível sair da conta agora.');
+    }
+  }, []);
 
   // Unlock procedural Web Audio & BGM loop cleanly on first user gesture
   useEffect(() => {
@@ -86,11 +151,17 @@ export default function App() {
     }
   }, [screen]);
 
-  const handleMatchProgress = useCallback((discoveredIds: string[], won: boolean, evolutions: number) => {
-    setProgress((prev) => {
-      const merged = Array.from(new Set([...prev.discoveredIds, ...discoveredIds]));
+  const handleMatchProgress = useCallback(
+    (
+      discoveredIds: string[],
+      won: boolean,
+      evolutions: number,
+      summary?: Omit<MatchSummaryInput, 'xpGained'>
+    ) => {
       const xpGain = (won ? 100 : 40) + evolutions * 15;
-      return {
+      const prev = progressRef.current;
+      const merged = Array.from(new Set([...prev.discoveredIds, ...discoveredIds]));
+      const next: PersistentProgress = {
         ...prev,
         xp: prev.xp + xpGain,
         discoveredIds: merged,
@@ -98,31 +169,91 @@ export default function App() {
         matchesWon: prev.matchesWon + (won ? 1 : 0),
         totalEvolutions: prev.totalEvolutions + evolutions
       };
-    });
-  }, []);
+      setProgress(next);
+
+      if (authReady && authUser && summary) {
+        setCloudSyncing(true);
+        void recordMatchAndProgressToCloud(authUser.uid, next, {
+          ...summary,
+          xpGained: xpGain
+        })
+          .catch(() => {
+            // Local progress already saved; error logged in handleFirestoreError
+          })
+          .finally(() => setCloudSyncing(false));
+      }
+    },
+    [authReady, authUser]
+  );
 
   const handleUnlockAll = useCallback(() => {
+    const allIds = CARD_CATALOG.map((c) => c.id);
     setProgress((prev) => ({
       ...prev,
-      discoveredIds: CARD_CATALOG.map((c) => c.id)
+      discoveredIds: allIds
     }));
-  }, []);
+    if (authReady && authUser) {
+      void saveDiscoveredCardsToCloud(authUser.uid, allIds).catch(() => {});
+    }
+  }, [authReady, authUser]);
 
-  const handleSaveDeck = useCallback((activeDeck: string[], deckRuleSize: 30 | 36, aiDeckType: 'control' | 'aggro') => {
-    setProgress((prev) => ({ ...prev, activeDeck, deckRuleSize, aiDeckType }));
-  }, []);
+  const handleSaveDeck = useCallback(
+    (activeDeck: string[], deckRuleSize: 30 | 36, aiDeckType: 'control' | 'aggro') => {
+      setProgress((prev) => ({ ...prev, activeDeck, deckRuleSize, aiDeckType }));
+      if (authReady && authUser) {
+        void saveDeckToCloud(authUser.uid, { activeDeck, deckRuleSize, aiDeckType }).catch(() => {});
+      }
+    },
+    [authReady, authUser]
+  );
 
-  const handleUpdateProfile = useCallback((nickname: string, difficultySetting: DifficultySetting) => {
-    setProgress((prev) => ({ ...prev, nickname, difficultySetting }));
-  }, []);
+  const handleUpdateProfile = useCallback(
+    (nickname: string, difficultySetting: DifficultySetting) => {
+      const prev = progressRef.current;
+      setProgress((p) => ({ ...p, nickname, difficultySetting }));
+      if (authReady && authUser) {
+        void saveProfilePreferencesToCloud(authUser.uid, {
+          nickname,
+          difficultySetting,
+          animationSpeed: prev.animationSpeed,
+          handSize: prev.handSize
+        }).catch(() => {});
+      }
+    },
+    [authReady, authUser]
+  );
 
-  const handleUpdateAnimationSpeed = useCallback((animationSpeed: AnimationSpeed) => {
-    setProgress((prev) => ({ ...prev, animationSpeed }));
-  }, []);
+  const handleUpdateAnimationSpeed = useCallback(
+    (animationSpeed: AnimationSpeed) => {
+      const prev = progressRef.current;
+      setProgress((p) => ({ ...p, animationSpeed }));
+      if (authReady && authUser) {
+        void saveProfilePreferencesToCloud(authUser.uid, {
+          nickname: prev.nickname,
+          difficultySetting: prev.difficultySetting,
+          animationSpeed,
+          handSize: prev.handSize
+        }).catch(() => {});
+      }
+    },
+    [authReady, authUser]
+  );
 
-  const handleUpdateHandSize = useCallback((handSize: HandSizeOption) => {
-    setProgress((prev) => ({ ...prev, handSize }));
-  }, []);
+  const handleUpdateHandSize = useCallback(
+    (handSize: HandSizeOption) => {
+      const prev = progressRef.current;
+      setProgress((p) => ({ ...p, handSize }));
+      if (authReady && authUser) {
+        void saveProfilePreferencesToCloud(authUser.uid, {
+          nickname: prev.nickname,
+          difficultySetting: prev.difficultySetting,
+          animationSpeed: prev.animationSpeed,
+          handSize
+        }).catch(() => {});
+      }
+    },
+    [authReady, authUser]
+  );
 
   const startLocalMatch = useCallback(
     (difficulty?: BotDifficulty, initialNotice?: string) => {
@@ -156,6 +287,8 @@ export default function App() {
           matchesWon={progress.matchesWon}
           playerLevel={playerLevel}
           handSize={progress.handSize}
+          isCloudSignedIn={Boolean(authUser)}
+          onOpenHistory={() => setHistoryOpen(true)}
           onHandSizeChange={handleUpdateHandSize}
           onOpenLobby={() => setLobbyOpen(true)}
           onStartLocal={() => startLocalMatch()}
@@ -170,6 +303,17 @@ export default function App() {
             onStartOnline={startOnlineMatch}
             onClose={() => setLobbyOpen(false)}
             onOpenDeckBuilder={() => setScreen('deckbuilder')}
+          />
+        )}
+        {historyOpen && (
+          <MatchHistoryModal
+            user={authUser}
+            progress={progress}
+            syncing={cloudSyncing}
+            authError={authError}
+            onSignIn={() => void handleSignIn()}
+            onSignOut={() => void handleSignOut()}
+            onClose={() => setHistoryOpen(false)}
           />
         )}
       </>
@@ -238,13 +382,23 @@ export default function App() {
           ))}
         </nav>
 
-        <button
-          type="button"
-          onClick={() => startLocalMatch()}
-          className="rounded-md bg-[#D4A359] px-3.5 sm:px-4 h-9 sm:py-2 text-xs font-semibold text-[#0B0E14] hover:bg-[#E4B870] transition-colors whitespace-nowrap shrink-0"
-        >
-          Jogar
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            aria-label={authUser ? 'Conta sincronizada e histórico' : 'Entrar com Google e histórico'}
+            className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#141A26] text-[#D8D1C3] hover:border-[#D4A359]/70 hover:text-[#F4D38B] transition-colors"
+          >
+            {authUser ? <Cloud className="h-4 w-4 text-[#7FE0A1]" /> : <History className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => startLocalMatch()}
+            className="rounded-md bg-[#D4A359] px-3.5 sm:px-4 h-9 sm:py-2 text-xs font-semibold text-[#0B0E14] hover:bg-[#E4B870] transition-colors whitespace-nowrap shrink-0"
+          >
+            Jogar
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 pb-28 md:pb-10">
@@ -287,6 +441,18 @@ export default function App() {
           );
         })}
       </nav>
+
+      {historyOpen && (
+        <MatchHistoryModal
+          user={authUser}
+          progress={progress}
+          syncing={cloudSyncing}
+          authError={authError}
+          onSignIn={() => void handleSignIn()}
+          onSignOut={() => void handleSignOut()}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
     </div>
   );
 }
