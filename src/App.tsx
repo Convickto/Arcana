@@ -28,6 +28,7 @@ import {
   type FilteredGameView,
   type HandSizeOption
 } from './shared/protocol';
+import { APP_VERSION } from './shared/version';
 import type { OnlineMatchClient } from './game/onlineClient';
 import { TitleScreen, type AppScreen } from './components/TitleScreen';
 import { MatchLobbyModal } from './components/MatchLobbyModal';
@@ -417,6 +418,10 @@ export default function App() {
           />
         )}
       </main>
+
+      <footer className="hidden md:block pb-5 text-center font-mono text-[11px] text-[#788092] tabular-nums">
+        ARCANA v{APP_VERSION}
+      </footer>
 
       {/* Fixed Bottom Tab Bar for Mobile Thumb Navigation (<= 15% cap with compact top header) */}
       <nav

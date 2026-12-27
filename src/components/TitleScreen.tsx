@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Cloud, History } from 'lucide-react';
 import { HERO_ART } from '../data/cards';
 import { VALID_HAND_SIZES, type HandSizeOption } from '../shared/protocol';
+import { APP_VERSION } from '../shared/version';
 import { resolveAssetUrl } from '../utils/assets';
 
 export type AppScreen = 'title' | 'arena' | 'analysis' | 'simulator' | 'encyclopedia' | 'deckbuilder';
@@ -208,11 +209,16 @@ export function TitleScreen({
           </div>
         </div>
 
-        {/* Bottom hint */}
-        <div className="text-center sm:text-left text-xs text-[#9C968A]">
-          <span className="sm:hidden">Toque para invocar, evoluir e atacar</span>
-          <span className="hidden sm:inline">Enter Iniciar · Esc Pausar · Clique para invocar, evoluir e atacar</span>
-        </div>
+        {/* Bottom hint + version */}
+        <footer className="flex flex-col sm:flex-row items-center justify-between gap-1 text-center sm:text-left text-xs text-[#9C968A]">
+          <div>
+            <span className="sm:hidden">Toque para invocar, evoluir e atacar</span>
+            <span className="hidden sm:inline">Enter Iniciar · Esc Pausar · Clique para invocar, evoluir e atacar</span>
+          </div>
+          <span className="font-mono text-[11px] text-[#8E96A6] tabular-nums shrink-0" aria-label={`Versão ${APP_VERSION}`}>
+            v{APP_VERSION}
+          </span>
+        </footer>
       </div>
     </div>
   );
