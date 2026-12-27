@@ -18,13 +18,18 @@ import {
   resolveEffectiveDifficulty,
   validateDeck,
   type BotDifficulty,
+  type ChallengeEndReason,
   type DifficultySetting,
   type FilteredGameView,
-  type HandSizeOption
+  type HandSizeOption,
+  type IncomingChallenge,
+  type OnlinePlayerSummary,
+  type OutgoingChallenge
 } from '../shared/protocol';
 import {
   checkOnlineServerStatus,
   generatePrivateRoomCode,
+  LobbyPresenceClient,
   OnlineMatchClient,
   startMatchmaking
 } from '../game/onlineClient';
@@ -64,33 +69,148 @@ export function MatchLobbyModal({
   const [copiedCode, setCopiedCode] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [waitingRoom, setWaitingRoom] = useState(false);
+  const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayerSummary[]>([]);
+  const [totalOnline, setTotalOnline] = useState<number>(0);
+  const [presenceConnected, setPresenceConnected] = useState(false);
+  const [incomingChallenge, setIncomingChallenge] = useState<IncomingChallenge | null>(null);
+  const [outgoingChallenge, setOutgoingChallenge] = useState<OutgoingChallenge | null>(null);
+  const [challengeNotice, setChallengeNotice] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const cancelQueueRef = useRef<(() => void) | null>(null);
   const pendingRoomClientRef = useRef<OnlineMatchClient | null>(null);
+  const presenceClientRef = useRef<LobbyPresenceClient | null>(null);
   const timerRef = useRef<number | null>(null);
+  const attachRoomClientRef = useRef<((client: OnlineMatchClient) => void) | null>(null);
+  const stopQueueRef = useRef<(() => void) | null>(null);
 
   const xpInfo = useMemo(() => getXpProgressInLevel(progress.xp), [progress.xp]);
   const autoDifficulty = getDifficultyForLevel(xpInfo.level);
   const effectiveDifficulty = resolveEffectiveDifficulty(difficultySetting, xpInfo.level);
   const deckCheck = useMemo(() => validateDeck(progress.activeDeck), [progress.activeDeck]);
 
+  const formatChallengeEnd = (byNickname: string, reason: ChallengeEndReason): string => {
+    switch (reason) {
+      case 'declined':
+        return `${byNickname} recusou o desafio.`;
+      case 'cancelled':
+        return `${byNickname} cancelou o desafio.`;
+      case 'expired':
+        return 'O desafio expirou sem resposta.';
+      case 'busy':
+        return `${byNickname} entrou em outro duelo.`;
+      case 'offline':
+        return `${byNickname} saiu do lobby.`;
+    }
+  };
+
+  const identitySnapshotRef = useRef({
+    nickname: progress.nickname,
+    activeDeck: progress.activeDeck,
+    handSize: progress.handSize,
+    level: xpInfo.level
+  });
+  identitySnapshotRef.current = {
+    nickname: progress.nickname,
+    activeDeck: progress.activeDeck,
+    handSize: progress.handSize,
+    level: xpInfo.level
+  };
+
   useEffect(() => {
     let active = true;
     void checkOnlineServerStatus().then((res) => {
-      if (active) setServerOnline(res.online);
+      if (!active) return;
+      setServerOnline(res.online);
+      if (!res.online) {
+        setOnlinePlayers([]);
+        setTotalOnline(0);
+        return;
+      }
+
+      const snap = identitySnapshotRef.current;
+      const lobbyClient = new LobbyPresenceClient(
+        {
+          playerId: progress.playerId,
+          nickname: snap.nickname.trim().slice(0, 18) || 'Desperto',
+          deck: snap.activeDeck,
+          level: snap.level,
+          handSize: snap.handSize
+        },
+        {
+          onConnectionChange: (connected) => {
+            if (!active) return;
+            setPresenceConnected(connected);
+          },
+          onPresenceList: (players, total) => {
+            if (!active) return;
+            setOnlinePlayers(players);
+            setTotalOnline(total);
+          },
+          onIncomingChallenge: (challenge) => {
+            if (!active) return;
+            setChallengeNotice(null);
+            setStatusError(null);
+            setIncomingChallenge(challenge);
+          },
+          onOutgoingChallenge: (challenge) => {
+            if (!active) return;
+            setChallengeNotice(null);
+            setStatusError(null);
+            setOutgoingChallenge(challenge);
+          },
+          onChallengeEnded: (challengeId, byNickname, reason) => {
+            if (!active) return;
+            setIncomingChallenge((prev) => (prev?.challengeId === challengeId ? null : prev));
+            setOutgoingChallenge((prev) => (prev?.challengeId === challengeId ? null : prev));
+            setChallengeNotice(formatChallengeEnd(byNickname, reason));
+          },
+          onMatchFound: (_roomCode, _oppName, client) => {
+            if (!active) return;
+            setIncomingChallenge(null);
+            setOutgoingChallenge(null);
+            setChallengeNotice(null);
+            stopQueueRef.current?.();
+            attachRoomClientRef.current?.(client);
+          },
+          onError: (msg) => {
+            if (!active) return;
+            setStatusError(msg);
+          }
+        }
+      );
+      presenceClientRef.current = lobbyClient;
+      lobbyClient.connect();
     });
     return () => {
       active = false;
+      presenceClientRef.current?.dispose();
+      presenceClientRef.current = null;
       cancelQueueRef.current?.();
       pendingRoomClientRef.current?.dispose();
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
     };
-  }, []);
+  }, [progress.playerId]);
+
+  // Smooth 1s countdown while an incoming or outgoing challenge is active
+  useEffect(() => {
+    if (!incomingChallenge && !outgoingChallenge) return;
+    setNowTick(Date.now());
+    const id = window.setInterval(() => setNowTick(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [incomingChallenge, outgoingChallenge]);
 
   const persistProfile = () => {
     const cleanName = nickname.trim().slice(0, 18) || 'Desperto';
     setNickname(cleanName);
     onUpdateProfile(cleanName, difficultySetting);
+    presenceClientRef.current?.updateIdentity({
+      playerId: progress.playerId,
+      nickname: cleanName,
+      deck: progress.activeDeck,
+      level: xpInfo.level,
+      handSize: progress.handSize
+    });
     return cleanName;
   };
 
@@ -137,6 +257,47 @@ export function MatchLobbyModal({
       }
     });
     client.connect();
+  };
+
+  attachRoomClientRef.current = attachRoomClient;
+  stopQueueRef.current = stopQueue;
+
+  const handleChallengePlayer = (target: OnlinePlayerSummary) => {
+    if (!deckCheck.valid) {
+      setStatusError(deckCheck.error ?? 'Corrija seu grimório antes de desafiar.');
+      return;
+    }
+    if (!presenceClientRef.current || !presenceConnected) {
+      setStatusError('Reconectando ao lobby online. Tente novamente em instantes.');
+      return;
+    }
+    persistProfile();
+    setStatusError(null);
+    setChallengeNotice(null);
+    const sent = presenceClientRef.current.sendChallenge(target.playerId);
+    if (!sent) {
+      setStatusError('Não foi possível enviar o desafio agora.');
+    }
+  };
+
+  const handleRespondChallenge = (accept: boolean) => {
+    if (!incomingChallenge || !presenceClientRef.current) return;
+    if (accept && !deckCheck.valid) {
+      setStatusError(deckCheck.error ?? 'Corrija seu grimório antes de aceitar o duelo.');
+      return;
+    }
+    const chId = incomingChallenge.challengeId;
+    setStatusError(null);
+    presenceClientRef.current.respondToChallenge(chId, accept);
+    if (!accept) {
+      setIncomingChallenge(null);
+    }
+  };
+
+  const handleCancelOutgoingChallenge = () => {
+    if (!outgoingChallenge || !presenceClientRef.current) return;
+    presenceClientRef.current.cancelChallenge(outgoingChallenge.challengeId);
+    setOutgoingChallenge(null);
   };
 
   const handleFindOpponent = () => {
@@ -356,6 +517,61 @@ export function MatchLobbyModal({
           </div>
         )}
 
+        {/* Incoming Challenge Banner (visible regardless of active tab) */}
+        {incomingChallenge && (
+          <div className="mt-3 rounded-xl border border-[#D4A359] bg-[#1E1A12] p-3.5 shadow-lg space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Swords className="h-4 w-4 text-[#F4D38B] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#F6F0E4] truncate">
+                    {incomingChallenge.fromNickname} <span className="font-mono text-xs text-[#F4D38B]">Nv. {incomingChallenge.fromLevel}</span>
+                  </div>
+                  <div className="text-[11px] text-[#BEB7AA]">te desafiou para um duelo 1v1!</div>
+                </div>
+              </div>
+              <span className="font-mono text-xs font-bold text-[#F4D38B] tabular-nums shrink-0">
+                {Math.max(0, Math.ceil((incomingChallenge.expiresAtMs - nowTick) / 1000))}s
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => handleRespondChallenge(true)}
+                className="min-h-[40px] flex-1 rounded-lg bg-[#D4A359] px-3 text-xs font-semibold text-[#0B0E14] hover:bg-[#E4B870]"
+              >
+                Aceitar Duelo
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRespondChallenge(false)}
+                className="min-h-[40px] rounded-lg border border-white/20 px-4 text-xs font-medium text-[#D5CEBF] hover:border-white/40"
+              >
+                Recusar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Outgoing Challenge Banner */}
+        {outgoingChallenge && !incomingChallenge && (
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-[#D4A359]/50 bg-[#141B29] px-3.5 py-2.5">
+            <div className="flex items-center gap-2 min-w-0 text-xs text-[#E6DFD2]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F4D38B] shrink-0" />
+              <span className="truncate">
+                Aguardando <strong className="text-[#F6F0E4]">{outgoingChallenge.toNickname}</strong> ({Math.max(0, Math.ceil((outgoingChallenge.expiresAtMs - nowTick) / 1000))}s)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleCancelOutgoingChallenge}
+              className="shrink-0 rounded-lg border border-white/15 px-3 py-1.5 text-[11px] font-medium text-[#D5CEBF] hover:border-white/35"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+
         {/* Mode Tabs */}
         <div className="mt-4 grid grid-cols-3 gap-1 rounded-xl bg-[#0B0F18] p-1 border border-white/8">
           <button
@@ -408,19 +624,108 @@ export function MatchLobbyModal({
         <div className="mt-4 pb-2">
           {tab === 'online' && (
             <div className="space-y-3">
-              <div className="rounded-xl border border-white/10 bg-[#141B29] p-4 text-sm">
-                <p className="text-[#D5CEBF] leading-relaxed">
-                  Entra na fila global por nível. Se ninguém aparecer em{' '}
-                  <span className="font-mono text-[#F4D38B]">{QUEUE_TIMEOUT_SEC}s</span>, o jogo inicia automaticamente contra o algoritmo local no nível{' '}
+              {/* Live Online Players List */}
+              <div className="rounded-xl border border-white/10 bg-[#141B29] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#F6F0E4]">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        presenceConnected ? 'bg-[#7FE0A1]' : 'bg-[#697286]'
+                      }`}
+                    />
+                    <span>
+                      Jogadores Online {presenceConnected ? `(${totalOnline})` : ''}
+                    </span>
+                  </div>
+                  <span className="text-[10.5px] text-[#9BA3B4]">
+                    {serverOnline === false
+                      ? 'Offline neste endereço'
+                      : presenceConnected
+                        ? 'Tempo real'
+                        : 'Conectando...'}
+                  </span>
+                </div>
+
+                {serverOnline === false ? (
+                  <p className="text-xs text-[#E7B75F] leading-relaxed">
+                    A lista de jogadores online e os desafios diretos funcionam no seu link{' '}
+                    <span className="font-mono">*.workers.dev</span> da Cloudflare. Aqui, a partida inicia direto contra o Computador.
+                  </p>
+                ) : onlinePlayers.length === 0 ? (
+                  <p className="py-2 text-center text-xs text-[#9BA3B4]">
+                    Nenhum outro jogador conectado no lobby agora. Quando alguém abrir o lobby, aparecerá aqui para você desafiar.
+                  </p>
+                ) : (
+                  <ul className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
+                    {onlinePlayers.map((p) => {
+                      const canChallenge =
+                        p.status !== 'busy' &&
+                        !outgoingChallenge &&
+                        !incomingChallenge &&
+                        !queueing &&
+                        !waitingRoom;
+                      const dotClass =
+                        p.status === 'available'
+                          ? 'bg-[#7FE0A1]'
+                          : p.status === 'queueing'
+                            ? 'bg-[#E7B75F]'
+                            : 'bg-[#697286]';
+                      const statusLabel =
+                        p.status === 'available'
+                          ? 'Disponível'
+                          : p.status === 'queueing'
+                            ? 'Na fila'
+                            : 'Ocupado';
+                      return (
+                        <li
+                          key={p.playerId}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-white/8 bg-[#0C1018] px-3 py-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className={`h-2 w-2 rounded-full shrink-0 ${dotClass}`} />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#F6F0E4] truncate">
+                                <span className="truncate">{p.nickname}</span>
+                                <span className="font-mono text-[10px] text-[#F4D38B] shrink-0">
+                                  Nv. {p.level}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-[#8E96A6]">{statusLabel}</div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!canChallenge}
+                            onClick={() => handleChallengePlayer(p)}
+                            className={`min-h-[32px] shrink-0 rounded-lg px-3 text-[11px] font-semibold transition-colors ${
+                              canChallenge
+                                ? 'bg-[#D4A359] text-[#0B0E14] hover:bg-[#E4B870]'
+                                : 'border border-white/10 bg-white/5 text-[#697286] cursor-not-allowed'
+                            }`}
+                          >
+                            {p.status === 'busy' ? 'Em duelo' : 'Desafiar'}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {challengeNotice && (
+                  <p className="rounded-lg border border-white/10 bg-[#0C1018] px-2.5 py-1.5 text-[11px] text-[#E7B75F]">
+                    {challengeNotice}
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-[#141B29] px-4 py-3 text-xs">
+                <p className="text-[#BEB7AA] leading-relaxed">
+                  Ou use a fila rápida: se ninguém aparecer em{' '}
+                  <span className="font-mono text-[#F4D38B]">{QUEUE_TIMEOUT_SEC}s</span>, inicia contra o algoritmo local no nível{' '}
                   <span className="font-semibold text-[#F6F0E4]">
                     {BOT_DIFFICULTY_MAP[effectiveDifficulty].label}
                   </span>.
                 </p>
-                {serverOnline === false && (
-                  <p className="mt-2 text-xs text-[#E7B75F]">
-                    Servidor online indisponível neste endereço: ao iniciar aqui, a partida abre direto contra o Computador (sem espera de {QUEUE_TIMEOUT_SEC}s). Para a fila real de {QUEUE_TIMEOUT_SEC}s e salas 1v1, abra pelo seu link <span className="font-mono">*.workers.dev</span> da Cloudflare.
-                  </p>
-                )}
               </div>
 
               {queueing || waitingRoom ? (
@@ -471,7 +776,7 @@ export function MatchLobbyModal({
                     className="min-h-[48px] w-full flex items-center justify-center gap-2 rounded-xl bg-[#D4A359] px-5 text-sm font-semibold text-[#0B0E14] hover:bg-[#E4B870] active:scale-[0.99]"
                   >
                     <Swords className="h-4 w-4" />
-                    Buscar Oponente
+                    Buscar Oponente (Fila Rápida)
                   </button>
                   <button
                     type="button"

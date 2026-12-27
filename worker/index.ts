@@ -21,9 +21,20 @@ import {
   type ClientActionMessage,
   type HandSizeOption,
   type JoinRoomPayload,
+  type PresenceJoinPayload,
   type QueueJoinPayload,
   type ServerMessage
 } from '../src/shared/protocol';
+import {
+  buildPresenceList,
+  cancelChallenge,
+  CHALLENGE_TTL_MS,
+  createChallenge,
+  createLobbyRegistryState,
+  pruneExpiredChallenges,
+  removePlayerFromLobby,
+  respondToChallenge
+} from '../src/shared/lobbyPresence';
 
 /**
  * Minimal ambient Cloudflare Workers / Durable Objects types so the repository
@@ -151,17 +162,84 @@ interface QueueEntry {
 }
 
 /**
- * Global Matchmaker Durable Object: pairs two waiting players into a private MatchRoom DO.
+ * Global Matchmaker Durable Object:
+ * - Maintains live online lobby presence (server-authoritative list of connected players)
+ * - Handles direct player challenges (send, accept -> MatchRoom, decline, cancel, 25s expiry)
+ * - Pairs players in the quick global queue into private MatchRoom DOs
  */
 export class Matchmaker {
   private queue: QueueEntry[] = [];
+  private lobby = createLobbyRegistryState();
+  private playerSockets = new Map<string, CfWebSocket>();
+  private socketPlayerIds = new Map<CfWebSocket, string>();
 
   constructor(_state: CfDurableObjectState, _env: Env) {}
+
+  private notifyChallengeEnded(
+    challengeId: string,
+    fromPlayerId: string,
+    toPlayerId: string,
+    byNickname: string,
+    reason: 'declined' | 'cancelled' | 'expired' | 'busy' | 'offline'
+  ): void {
+    const fromWs = this.playerSockets.get(fromPlayerId);
+    const toWs = this.playerSockets.get(toPlayerId);
+    safeSend(fromWs, { type: 'CHALLENGE_DECLINED', challengeId, byNickname, reason });
+    safeSend(toWs, { type: 'CHALLENGE_DECLINED', challengeId, byNickname, reason });
+  }
+
+  private pruneExpired(): void {
+    const expired = pruneExpiredChallenges(this.lobby, Date.now());
+    for (const ch of expired) {
+      this.notifyChallengeEnded(ch.challengeId, ch.fromPlayerId, ch.toPlayerId, ch.toNickname, 'expired');
+    }
+  }
+
+  private broadcastPresence(): void {
+    this.pruneExpired();
+    const totalOnline = this.lobby.players.size;
+    for (const [playerId, ws] of this.playerSockets.entries()) {
+      const ok = safeSend(ws, {
+        type: 'PRESENCE_LIST',
+        players: buildPresenceList(this.lobby, playerId),
+        totalOnline
+      });
+      if (!ok) {
+        this.disconnectSocket(ws);
+      }
+    }
+  }
+
+  private disconnectSocket(server: CfWebSocket): void {
+    this.queue = this.queue.filter((entry) => entry.ws !== server);
+    const playerId = this.socketPlayerIds.get(server);
+    if (!playerId) return;
+    this.socketPlayerIds.delete(server);
+    // Only clear presence if this socket is still the active socket for that playerId
+    if (this.playerSockets.get(playerId) === server) {
+      const leavingName = this.lobby.players.get(playerId)?.nickname ?? 'Oponente';
+      this.playerSockets.delete(playerId);
+      const affected = removePlayerFromLobby(this.lobby, playerId);
+      for (const ch of affected) {
+        this.notifyChallengeEnded(
+          ch.challengeId,
+          ch.fromPlayerId,
+          ch.toPlayerId,
+          leavingName,
+          'offline'
+        );
+      }
+    }
+  }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/status') {
-      return jsonResponse({ queueSize: this.queue.length });
+      this.pruneExpired();
+      return jsonResponse({
+        queueSize: this.queue.length,
+        onlinePlayers: this.lobby.players.size
+      });
     }
 
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
@@ -171,7 +249,9 @@ export class Matchmaker {
     const { client, server } = upgradeWebSocket();
 
     const removeSocket = () => {
-      this.queue = this.queue.filter((entry) => entry.ws !== server);
+      const hadPresence = this.socketPlayerIds.has(server);
+      this.disconnectSocket(server);
+      if (hadPresence) this.broadcastPresence();
     };
 
     server.addEventListener('message', (event: Event) => {
@@ -186,12 +266,206 @@ export class Matchmaker {
       }
 
       if (parsed.type === 'PING') {
+        this.pruneExpired();
         safeSend(server, { type: 'PONG' });
         return;
       }
 
+      if (parsed.type === 'PRESENCE_JOIN') {
+        const payload = parsed as unknown as PresenceJoinPayload;
+        const playerId = typeof payload.playerId === 'string' && payload.playerId.length >= 6
+          ? payload.playerId.slice(0, 64)
+          : '';
+        if (!playerId) {
+          safeSend(server, { type: 'ERROR', message: 'Identificador de jogador inválido.' });
+          return;
+        }
+        const prevWs = this.playerSockets.get(playerId);
+        if (prevWs && prevWs !== server) {
+          this.socketPlayerIds.delete(prevWs);
+        }
+        this.playerSockets.set(playerId, server);
+        this.socketPlayerIds.set(server, playerId);
+
+        const existing = this.lobby.players.get(playerId);
+        const inQueue = this.queue.some((q) => q.playerId === playerId);
+        this.lobby.players.set(playerId, {
+          playerId,
+          nickname: sanitizeNickname(payload.nickname, 'Desperto'),
+          level: typeof payload.level === 'number' ? Math.max(1, Math.floor(payload.level)) : 1,
+          status: inQueue ? 'queueing' : existing?.status === 'busy' ? 'available' : 'available'
+        });
+
+        this.broadcastPresence();
+        return;
+      }
+
+      if (parsed.type === 'CHALLENGE_SEND') {
+        const fromPlayerId = this.socketPlayerIds.get(server);
+        if (!fromPlayerId) {
+          safeSend(server, { type: 'ERROR', message: 'Conecte-se ao lobby antes de desafiar.' });
+          return;
+        }
+        const targetPlayerId = typeof parsed.targetPlayerId === 'string' ? parsed.targetPlayerId : '';
+        const challengeId = makeRoomCode(8);
+        const result = createChallenge(
+          this.lobby,
+          fromPlayerId,
+          targetPlayerId,
+          challengeId,
+          Date.now(),
+          CHALLENGE_TTL_MS
+        );
+        if (!result.ok) {
+          safeSend(server, { type: 'ERROR', message: result.error });
+          this.broadcastPresence();
+          return;
+        }
+        const { challenge } = result;
+        const targetWs = this.playerSockets.get(challenge.toPlayerId);
+        const delivered = safeSend(targetWs, {
+          type: 'CHALLENGE_RECEIVED',
+          challenge: {
+            challengeId: challenge.challengeId,
+            fromPlayerId: challenge.fromPlayerId,
+            fromNickname: challenge.fromNickname,
+            fromLevel: challenge.fromLevel,
+            expiresAtMs: challenge.expiresAtMs
+          }
+        });
+        if (!delivered) {
+          cancelChallenge(this.lobby, fromPlayerId, challenge.challengeId);
+          safeSend(server, { type: 'ERROR', message: 'O jogador saiu do lobby.' });
+          this.broadcastPresence();
+          return;
+        }
+        safeSend(server, {
+          type: 'CHALLENGE_SENT',
+          challenge: {
+            challengeId: challenge.challengeId,
+            toPlayerId: challenge.toPlayerId,
+            toNickname: challenge.toNickname,
+            expiresAtMs: challenge.expiresAtMs
+          }
+        });
+        this.broadcastPresence();
+        return;
+      }
+
+      if (parsed.type === 'CHALLENGE_RESPOND') {
+        const responderId = this.socketPlayerIds.get(server);
+        if (!responderId) {
+          safeSend(server, { type: 'ERROR', message: 'Sessão do lobby expirada.' });
+          return;
+        }
+        const challengeId = typeof parsed.challengeId === 'string' ? parsed.challengeId : '';
+        const accept = Boolean(parsed.accept);
+        const result = respondToChallenge(this.lobby, responderId, challengeId, accept, Date.now());
+        if (!result.ok) {
+          safeSend(server, { type: 'ERROR', message: result.error });
+          if (result.expired) {
+            this.notifyChallengeEnded(
+              result.expired.challengeId,
+              result.expired.fromPlayerId,
+              result.expired.toPlayerId,
+              result.expired.toNickname,
+              'expired'
+            );
+          }
+          this.broadcastPresence();
+          return;
+        }
+        const { challenge } = result;
+        if (!result.accepted) {
+          this.notifyChallengeEnded(
+            challenge.challengeId,
+            challenge.fromPlayerId,
+            challenge.toPlayerId,
+            challenge.toNickname,
+            'declined'
+          );
+          this.broadcastPresence();
+          return;
+        }
+
+        // Pair both players immediately into a fresh private MatchRoom DO
+        this.queue = this.queue.filter(
+          (e) => e.playerId !== challenge.fromPlayerId && e.playerId !== challenge.toPlayerId
+        );
+        const fromWs = this.playerSockets.get(challenge.fromPlayerId);
+        const toWs = this.playerSockets.get(challenge.toPlayerId);
+        if (!fromWs || !toWs) {
+          const fromRec = this.lobby.players.get(challenge.fromPlayerId);
+          const toRec = this.lobby.players.get(challenge.toPlayerId);
+          if (fromRec) fromRec.status = 'available';
+          if (toRec) toRec.status = 'available';
+          this.notifyChallengeEnded(
+            challenge.challengeId,
+            challenge.fromPlayerId,
+            challenge.toPlayerId,
+            challenge.toNickname,
+            'offline'
+          );
+          this.broadcastPresence();
+          return;
+        }
+
+        const roomCode = makeRoomCode(6);
+        const sentFrom = safeSend(fromWs, {
+          type: 'MATCH_FOUND',
+          roomCode,
+          seat: 'player',
+          opponentName: challenge.toNickname
+        });
+        const sentTo = safeSend(toWs, {
+          type: 'MATCH_FOUND',
+          roomCode,
+          seat: 'ai',
+          opponentName: challenge.fromNickname
+        });
+        if (!sentFrom || !sentTo) {
+          const fromRec = this.lobby.players.get(challenge.fromPlayerId);
+          const toRec = this.lobby.players.get(challenge.toPlayerId);
+          if (fromRec) fromRec.status = 'available';
+          if (toRec) toRec.status = 'available';
+          this.notifyChallengeEnded(
+            challenge.challengeId,
+            challenge.fromPlayerId,
+            challenge.toPlayerId,
+            challenge.toNickname,
+            'offline'
+          );
+        }
+        this.broadcastPresence();
+        return;
+      }
+
+      if (parsed.type === 'CHALLENGE_CANCEL') {
+        const playerId = this.socketPlayerIds.get(server);
+        if (!playerId) return;
+        const challengeId = typeof parsed.challengeId === 'string' ? parsed.challengeId : '';
+        const cancelled = cancelChallenge(this.lobby, playerId, challengeId);
+        if (cancelled) {
+          this.notifyChallengeEnded(
+            cancelled.challengeId,
+            cancelled.fromPlayerId,
+            cancelled.toPlayerId,
+            cancelled.fromNickname,
+            'cancelled'
+          );
+          this.broadcastPresence();
+        }
+        return;
+      }
+
       if (parsed.type === 'LEAVE_QUEUE') {
-        removeSocket();
+        const playerId = this.socketPlayerIds.get(server);
+        this.queue = this.queue.filter((entry) => entry.ws !== server);
+        if (playerId) {
+          const rec = this.lobby.players.get(playerId);
+          if (rec && rec.status === 'queueing') rec.status = 'available';
+          this.broadcastPresence();
+        }
         return;
       }
 
@@ -221,6 +495,10 @@ export class Matchmaker {
           level: typeof payload.level === 'number' ? Math.max(1, Math.floor(payload.level)) : 1,
           joinedAt: Date.now()
         };
+
+        // Mark player as queueing in presence if present
+        const lobbyRec = this.lobby.players.get(playerId);
+        if (lobbyRec) lobbyRec.status = 'queueing';
 
         // Find the closest-level live waiting opponent if any
         this.queue = this.queue.filter(
@@ -255,6 +533,10 @@ export class Matchmaker {
             seat: 'ai',
             opponentName: opponent.nickname
           });
+          const oppRec = this.lobby.players.get(opponent.playerId);
+          if (oppRec) oppRec.status = 'busy';
+          if (lobbyRec) lobbyRec.status = 'busy';
+          this.broadcastPresence();
           return;
         }
 
@@ -264,6 +546,7 @@ export class Matchmaker {
           waitedMs: 0,
           queueSize: this.queue.length
         });
+        this.broadcastPresence();
       }
     });
 
@@ -661,15 +944,22 @@ export default {
       try {
         const mm = env.MATCHMAKER.get(env.MATCHMAKER.idFromName('global'));
         const statusRes = await mm.fetch(new Request('https://internal/status'));
-        const statusData = (await statusRes.json()) as { queueSize?: number };
+        const statusData = (await statusRes.json()) as { queueSize?: number; onlinePlayers?: number };
         return jsonResponse({
           ok: true,
           online: true,
           runtime: 'cloudflare-durable-objects',
-          queueSize: statusData.queueSize ?? 0
+          queueSize: statusData.queueSize ?? 0,
+          onlinePlayers: statusData.onlinePlayers ?? 0
         });
       } catch {
-        return jsonResponse({ ok: true, online: true, runtime: 'cloudflare-durable-objects', queueSize: 0 });
+        return jsonResponse({
+          ok: true,
+          online: true,
+          runtime: 'cloudflare-durable-objects',
+          queueSize: 0,
+          onlinePlayers: 0
+        });
       }
     }
 

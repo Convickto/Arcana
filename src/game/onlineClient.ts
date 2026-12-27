@@ -1,9 +1,14 @@
 import type {
+  ChallengeEndReason,
   ClientActionMessage,
   FilteredGameView,
   FilteredLogEvent,
   HandSizeOption,
+  IncomingChallenge,
   JoinRoomPayload,
+  OnlinePlayerSummary,
+  OutgoingChallenge,
+  PresenceJoinPayload,
   QueueJoinPayload,
   ServerMessage
 } from '../shared/protocol';
@@ -337,4 +342,177 @@ export function startMatchmaking(
     cancelled = true;
     cleanup();
   };
+}
+
+export interface LobbyPresenceCallbacks {
+  onConnectionChange?: (connected: boolean) => void;
+  onPresenceList?: (players: OnlinePlayerSummary[], totalOnline: number) => void;
+  onIncomingChallenge?: (challenge: IncomingChallenge) => void;
+  onOutgoingChallenge?: (challenge: OutgoingChallenge) => void;
+  onChallengeEnded?: (challengeId: string, byNickname: string, reason: ChallengeEndReason) => void;
+  onMatchFound?: (roomCode: string, opponentName: string, client: OnlineMatchClient) => void;
+  onError?: (message: string) => void;
+}
+
+/**
+ * Persistent WebSocket lobby client for live online player presence and
+ * direct Challenge / Accept / Decline invitations via Cloudflare Matchmaker DO.
+ */
+export class LobbyPresenceClient {
+  private ws: WebSocket | null = null;
+  private heartbeatTimer: number | null = null;
+  private reconnectTimer: number | null = null;
+  private disposed = false;
+  private identity: JoinIdentity;
+  private callbacks: LobbyPresenceCallbacks;
+
+  constructor(identity: JoinIdentity, callbacks: LobbyPresenceCallbacks) {
+    this.identity = identity;
+    this.callbacks = callbacks;
+  }
+
+  public updateIdentity(identity: JoinIdentity): void {
+    this.identity = identity;
+    this.sendPresenceJoin();
+  }
+
+  public setCallbacks(callbacks: LobbyPresenceCallbacks): void {
+    this.callbacks = callbacks;
+  }
+
+  public connect(): void {
+    if (this.disposed) return;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    try {
+      const ws = new WebSocket(buildWsUrl('/api/matchmaker'));
+      this.ws = ws;
+
+      ws.addEventListener('open', () => {
+        if (this.disposed || this.ws !== ws) {
+          ws.close();
+          return;
+        }
+        this.callbacks.onConnectionChange?.(true);
+        this.sendPresenceJoin();
+        this.startHeartbeat();
+      });
+
+      ws.addEventListener('message', (ev) => {
+        if (this.disposed || this.ws !== ws || typeof ev.data !== 'string') return;
+        let msg: ServerMessage;
+        try {
+          msg = JSON.parse(ev.data) as ServerMessage;
+        } catch {
+          return;
+        }
+        switch (msg.type) {
+          case 'PRESENCE_LIST':
+            this.callbacks.onPresenceList?.(msg.players, msg.totalOnline);
+            break;
+          case 'CHALLENGE_RECEIVED':
+            this.callbacks.onIncomingChallenge?.(msg.challenge);
+            break;
+          case 'CHALLENGE_SENT':
+            this.callbacks.onOutgoingChallenge?.(msg.challenge);
+            break;
+          case 'CHALLENGE_DECLINED':
+            this.callbacks.onChallengeEnded?.(msg.challengeId, msg.byNickname, msg.reason);
+            break;
+          case 'MATCH_FOUND': {
+            const client = new OnlineMatchClient(msg.roomCode, this.identity);
+            this.callbacks.onMatchFound?.(msg.roomCode, msg.opponentName, client);
+            break;
+          }
+          case 'ERROR':
+            this.callbacks.onError?.(msg.message);
+            break;
+          case 'PONG':
+            break;
+        }
+      });
+
+      const handleDrop = () => {
+        if (this.ws !== ws) return;
+        this.stopHeartbeat();
+        this.ws = null;
+        this.callbacks.onConnectionChange?.(false);
+        if (this.disposed) return;
+        if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = null;
+          this.connect();
+        }, 3000);
+      };
+
+      ws.addEventListener('close', handleDrop);
+      ws.addEventListener('error', handleDrop);
+    } catch {
+      this.callbacks.onConnectionChange?.(false);
+    }
+  }
+
+  private sendRaw(payload: object): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private sendPresenceJoin(): void {
+    const payload: PresenceJoinPayload = {
+      type: 'PRESENCE_JOIN',
+      playerId: this.identity.playerId,
+      nickname: this.identity.nickname,
+      level: this.identity.level
+    };
+    this.sendRaw(payload);
+  }
+
+  public sendChallenge(targetPlayerId: string): boolean {
+    return this.sendRaw({ type: 'CHALLENGE_SEND', targetPlayerId });
+  }
+
+  public respondToChallenge(challengeId: string, accept: boolean): boolean {
+    return this.sendRaw({ type: 'CHALLENGE_RESPOND', challengeId, accept });
+  }
+
+  public cancelChallenge(challengeId: string): boolean {
+    return this.sendRaw({ type: 'CHALLENGE_CANCEL', challengeId });
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = window.setInterval(() => {
+      this.sendRaw({ type: 'PING' });
+    }, 20_000);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.stopHeartbeat();
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close(1000, 'lobby_exit');
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+    }
+  }
 }

@@ -232,10 +232,47 @@ export interface QueueJoinPayload {
   handSize?: HandSizeOption;
 }
 
+export type OnlinePlayerStatus = 'available' | 'queueing' | 'busy';
+
+export interface OnlinePlayerSummary {
+  playerId: string;
+  nickname: string;
+  level: number;
+  status: OnlinePlayerStatus;
+}
+
+export interface IncomingChallenge {
+  challengeId: string;
+  fromPlayerId: string;
+  fromNickname: string;
+  fromLevel: number;
+  expiresAtMs: number;
+}
+
+export interface OutgoingChallenge {
+  challengeId: string;
+  toPlayerId: string;
+  toNickname: string;
+  expiresAtMs: number;
+}
+
+export type ChallengeEndReason = 'declined' | 'cancelled' | 'expired' | 'busy' | 'offline';
+
+export interface PresenceJoinPayload {
+  type: 'PRESENCE_JOIN';
+  playerId: string;
+  nickname: string;
+  level: number;
+}
+
 export type ServerMessage =
   | { type: 'QUEUED'; waitedMs: number; queueSize: number }
   | { type: 'MATCH_FOUND'; roomCode: string; seat: Seat; opponentName: string }
   | { type: 'WAITING_OPPONENT'; roomCode: string }
+  | { type: 'PRESENCE_LIST'; players: OnlinePlayerSummary[]; totalOnline: number }
+  | { type: 'CHALLENGE_RECEIVED'; challenge: IncomingChallenge }
+  | { type: 'CHALLENGE_SENT'; challenge: OutgoingChallenge }
+  | { type: 'CHALLENGE_DECLINED'; challengeId: string; byNickname: string; reason: ChallengeEndReason }
   | { type: 'STATE'; view: FilteredGameView; newEvents: FilteredLogEvent[] }
   | { type: 'OPPONENT_STATUS'; connected: boolean }
   | { type: 'ERROR'; message: string }
