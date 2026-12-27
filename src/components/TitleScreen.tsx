@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Cloud, History } from 'lucide-react';
-import { HERO_ART } from '../data/cards';
+import { CARD_CATALOG, HERO_ART } from '../data/cards';
 import { VALID_HAND_SIZES, type HandSizeOption } from '../shared/protocol';
 import { APP_VERSION } from '../shared/version';
 import { resolveAssetUrl } from '../utils/assets';
@@ -62,7 +62,7 @@ export function TitleScreen({
       {/* Main Content — anchored toward bottom thumb zone on mobile, left calm third on desktop */}
       <div className="relative z-10 flex min-h-[100dvh] flex-col justify-between px-6 pt-safe pb-safe py-8 sm:px-14 lg:px-20">
         <div className="flex items-center justify-between gap-4 text-xs text-[#BEB7AA] sm:justify-end">
-          <span className="sm:hidden tabular-nums">Descobertas: {discoveredCount}/30</span>
+          <span className="sm:hidden tabular-nums">Descobertas: {discoveredCount}/{CARD_CATALOG.length}</span>
           <div className="flex items-center gap-3 tabular-nums">
             <span className="font-mono text-[#F4D38B] font-semibold">Nv. {playerLevel}</span>
             <span>Vitórias: {matchesWon}</span>
@@ -197,7 +197,7 @@ export function TitleScreen({
               onClick={() => onNavigate('encyclopedia')}
               className="min-h-[44px] flex items-center justify-center sm:justify-start rounded-lg sm:rounded-none border border-white/10 sm:border-0 bg-white/[0.03] sm:bg-transparent px-2 sm:px-0 hover:text-[#F4D9A0] transition-colors whitespace-nowrap"
             >
-              Cartas ({discoveredCount}/30)
+              Cartas ({discoveredCount}/{CARD_CATALOG.length})
             </button>
             <button
               type="button"

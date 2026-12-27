@@ -336,7 +336,7 @@ export function ArenaInfoModal({
                   </table>
                 </div>
                 <p className="text-[11px] text-[#9BA3B4]">
-                  Ativos no conjunto inicial (30 cartas): <span className="text-[#E05230]">Fogo</span> e <span className="text-[#3A9BBF]">Água</span> (além de relíquias/magias de apoio em Terra e Arcano). Ar e Natureza chegam nas próximas expansões.
+                  Todos os 6 elementos estão ativos com linhagens completas (54 criaturas): <span className="text-[#E05230]">Fogo</span>, <span className="text-[#3A9BBF]">Água</span>, <span className="text-[#C8B08A]">Terra</span>, <span className="text-[#9BE3FF]">Ar</span>, <span className="text-[#7CE88F]">Natureza</span> e <span className="text-[#C99BFF]">Arcano</span>.
                 </p>
               </div>
             </div>

@@ -54,13 +54,11 @@ import {
   type RectLike
 } from '../game/combatChoreography';
 import {
-  calloutFromLogEvent,
   getAttackPreview,
   getCardPreviewOnCreature,
   getEffectiveAtk,
   getRelicEffectSummary,
   matchAttackVideoCard,
-  type ActionCallout,
   type CalloutTone,
   type FloatingPopup
 } from '../game/combatPreview';
@@ -84,12 +82,21 @@ import type { AnimationSpeed } from '../game/persistence';
 import type { MatchSummaryInput } from '../game/cloudSyncModel';
 import { resolveAssetUrl } from '../utils/assets';
 import { collectMatchVideoPaths, preloadVideoUrls } from '../game/videoPreload';
-import { ActionCalloutFeed } from './ActionCalloutFeed';
+import {
+  getEvolutionPlaybackConfig,
+  parseEvolutionEventCards,
+  resolveEvolutionVideo,
+  type EvolutionVideoSpec
+} from '../game/evolutionVideo';
 import { ArenaInfoModal, type ArenaInfoTab } from './ArenaInfoModal';
-import { CardArt } from './CardArt';
 import { CardBack } from './CardBack';
 import { CardSpotlight } from './CardSpotlight';
 import { CardView } from './CardView';
+import {
+  CutInCardOverlay,
+  type CutInOverlayData,
+  type CutInPreviewMeta
+} from './CutInCardOverlay';
 import { ParticleCanvas, type ParticleCanvasHandle } from './ParticleCanvas';
 
 interface ArenaViewProps {
@@ -113,12 +120,11 @@ interface ArenaViewProps {
   ) => void;
 }
 
-interface CutInBanner {
-  id: number;
-  card: CardDef;
-  label: string;
-  color: string;
-}
+type PopupTone = CalloutTone | 'dmg_in' | 'dmg_out' | 'heal_in' | 'heal_out';
+
+type LocalFloatingPopup = Omit<FloatingPopup, 'tone'> & {
+  tone: PopupTone;
+};
 
 interface FlyingCardState {
   sourceKey: string;
@@ -212,17 +218,141 @@ function runContinuousWaapi(
   });
 }
 
-const POPUP_TONE_CLASS: Record<CalloutTone, string> = {
-  damage: 'border-[#F2746B]/70 bg-[#241013]/95 text-[#FFD1CC]',
-  destroy: 'border-[#FF8A80]/85 bg-[#331015]/96 text-[#FFE2DF]',
-  buff: 'border-[#7FE0A1]/70 bg-[#0E241C]/95 text-[#C3F8D6]',
-  heal: 'border-[#7FE0A1]/70 bg-[#0D231F]/95 text-[#C0F7D6]',
+const POPUP_TONE_CLASS: Record<PopupTone, string> = {
+  damage: 'border-[#F2746B]/80 bg-[#2A1014]/96 text-[#FFD1CC]',
+  dmg_in: 'border-[#FF6B6B]/85 bg-[#2E0F13]/96 text-[#FFD0CC]',
+  dmg_out: 'border-[#93E5FF]/85 bg-[#0D1E2B]/96 text-[#EFFAFF]',
+  destroy: 'border-[#FF8A80]/90 bg-[#3B1014]/96 text-[#FFE4E1]',
+  buff: 'border-[#7FE0A1]/75 bg-[#0E241C]/96 text-[#C3F8D6]',
+  heal: 'border-[#5EE6A0]/80 bg-[#0D291E]/96 text-[#C8FBE0]',
+  heal_in: 'border-[#5EE6A0]/80 bg-[#0D291E]/96 text-[#C8FBE0]',
+  heal_out: 'border-[#F6D06B]/80 bg-[#2A220D]/96 text-[#FFF1C2]',
   evolve: 'border-[#F4D38B]/80 bg-[#2A210F]/96 text-[#FFE9B8]',
-  relic: 'border-[#E7B75F]/75 bg-[#261D0F]/95 text-[#FBE0A3]',
-  spell: 'border-[#89CDE2]/75 bg-[#0F212E]/95 text-[#C8EEFF]',
-  shield: 'border-[#89CDE2]/75 bg-[#0F1F2C]/95 text-[#C2ECFF]',
-  summon: 'border-[#D4A359]/65 bg-[#191612]/95 text-[#F4D38B]'
+  relic: 'border-[#E7B75F]/75 bg-[#261D0F]/96 text-[#FBE0A3]',
+  spell: 'border-[#89CDE2]/75 bg-[#0F212E]/96 text-[#C8EEFF]',
+  shield: 'border-[#7AD7F0]/85 bg-[#0D2130]/96 text-[#C2ECFF]',
+  summon: 'border-[#D4A359]/70 bg-[#191612]/96 text-[#F4D38B]'
 };
+
+const LOG_KIND_META: Record<string, { label: string; colorClass: string }> = {
+  attack: { label: 'ATQ', colorClass: 'text-[#93E5FF] border-[#93E5FF]/35 bg-[#0D2130]' },
+  damage: { label: 'DANO', colorClass: 'text-[#FF8A80] border-[#FF8A80]/35 bg-[#2B1216]' },
+  destroy: { label: 'ABATE', colorClass: 'text-[#FF8A80] border-[#FF8A80]/45 bg-[#361116]' },
+  heal: { label: 'CURA', colorClass: 'text-[#5EE6A0] border-[#5EE6A0]/35 bg-[#0E281E]' },
+  buff: { label: 'BÔNUS', colorClass: 'text-[#F6D06B] border-[#F6D06B]/35 bg-[#2A210E]' },
+  spell: { label: 'MAGIA', colorClass: 'text-[#89CDE2] border-[#89CDE2]/35 bg-[#0E212E]' },
+  relic: { label: 'RELÍQ.', colorClass: 'text-[#E7B75F] border-[#E7B75F]/35 bg-[#261D0F]' },
+  evolve: { label: 'EVOL.', colorClass: 'text-[#F4D38B] border-[#F4D38B]/45 bg-[#2D220E]' },
+  summon: { label: 'INVOC.', colorClass: 'text-[#D4A359] border-[#D4A359]/35 bg-[#1B1711]' },
+  reveal: { label: 'REVEL.', colorClass: 'text-[#F4D38B] border-[#F4D38B]/30 bg-[#231D11]' },
+  discard: { label: 'DESC.', colorClass: 'text-[#B2B8C6] border-white/15 bg-[#161B26]' },
+  swap: { label: 'TROCA', colorClass: 'text-[#C3B1E8] border-[#C3B1E8]/30 bg-[#1B162B]' },
+  phase: { label: 'TURNO', colorClass: 'text-[#E7B75F] border-[#E7B75F]/30 bg-[#1D1811]' }
+};
+
+function getDamageColor(targetSide: Side, isShield = false): string {
+  if (isShield) return '#7AD7F0';
+  return targetSide === 'player' ? '#FF6B6B' : '#93E5FF';
+}
+
+function getDamageTone(targetSide: Side, isKilled = false, isShield = false): PopupTone {
+  if (isShield) return 'shield';
+  if (isKilled && targetSide === 'player') return 'destroy';
+  return targetSide === 'player' ? 'dmg_in' : 'dmg_out';
+}
+
+function getHealColor(targetSide: Side): string {
+  return targetSide === 'player' ? '#5EE6A0' : '#F6D06B';
+}
+
+function getHealTone(targetSide: Side): PopupTone {
+  return targetSide === 'player' ? 'heal_in' : 'heal_out';
+}
+
+function buildLocalAttackCutInMeta(
+  creature: BoardCreature,
+  card: CardDef,
+  opposingBoard: (BoardCreature | null)[],
+  targetSlot: number | undefined,
+  result: { damageDealt: number; mod: number; chainHits: ChainHit[] },
+  isIncoming: boolean
+): CutInPreviewMeta {
+  const effectiveAttack = getCreatureAttack(creature);
+  const currentDef = getCreatureCurrentDef(creature);
+  const maxDef = getCreatureMaxDef(creature);
+  const directLaneTarget = typeof targetSlot === 'number' ? opposingBoard[targetSlot] : opposingBoard[creature.slot];
+  const redirectedTarget =
+    directLaneTarget ?? opposingBoard.find((c) => c !== null) ?? null;
+  const primaryTarget = typeof targetSlot === 'number' ? directLaneTarget : redirectedTarget;
+  const isDirectCore = !primaryTarget;
+  const isHiddenTarget = Boolean(primaryTarget && !primaryTarget.revealed);
+  const targetWillDie =
+    primaryTarget !== null &&
+    primaryTarget !== undefined &&
+    primaryTarget.revealed &&
+    result.damageDealt >= getCreatureCurrentDef(primaryTarget);
+  const chainCount = result.chainHits.length;
+
+  let summaryText = '';
+  if (result.damageDealt <= 0) {
+    summaryText = 'Bloq. (0)';
+  } else if (isDirectCore) {
+    summaryText = `→ -${result.damageDealt} Vida`;
+  } else if (isHiddenTarget) {
+    summaryText = `→ -${result.damageDealt} (Oculta)`;
+  } else if (targetWillDie) {
+    summaryText = `KO! (-${result.damageDealt} DEF)`;
+  } else {
+    summaryText = `→ -${result.damageDealt} DEF`;
+  }
+
+  return {
+    effectiveAttack,
+    currentDef,
+    maxDef,
+    relicCount: creature.relics.length,
+    isAttackBuffed: effectiveAttack > (card.attack ?? creature.baseAttack),
+    isDefBuffed: maxDef > (card.defense ?? maxDef),
+    isEvolved: creature.evolutionHistory.length > 1,
+    hasShieldReady: card.talent === 'obsidian_shell' && !creature.shellUsedThisTurn,
+    summaryText,
+    summaryTone: isIncoming ? 'attack_in' : 'attack_out',
+    extraBadge: chainCount > 0 ? `Seq. +${chainCount}` : undefined
+  };
+}
+
+function buildOnlineAttackCutInMeta(
+  creature: FilteredBoardCreature | null | undefined,
+  card: CardDef,
+  primaryEv: FilteredLogEvent,
+  chainCount: number,
+  isIncoming: boolean
+): CutInPreviewMeta {
+  const amt = primaryEv.amount ?? 0;
+  const isCore = primaryEv.targetSlot === 'core';
+  const summaryText =
+    amt <= 0
+      ? 'Bloq. (0)'
+      : isCore
+        ? `→ -${amt} Vida`
+        : primaryEv.text.toLowerCase().includes('derrot') || primaryEv.text.toLowerCase().includes('abat')
+          ? `KO! (-${amt} DEF)`
+          : `→ -${amt} DEF`;
+
+  return {
+    effectiveAttack: creature ? getEffectiveAtk(creature) : card.attack,
+    currentDef: creature ? creature.currentDef : card.defense,
+    maxDef: creature ? creature.maxDef : card.defense,
+    relicCount: creature?.relics.length ?? 0,
+    isAttackBuffed: creature ? isStatAttackBuffed(creature, card) : false,
+    isDefBuffed: creature ? isStatDefBuffed(creature, card) : false,
+    isEvolved: creature ? creature.evolutionHistory.length > 1 : false,
+    hasShieldReady: creature ? card.talent === 'obsidian_shell' && !creature.shellUsedThisTurn : false,
+    summaryText,
+    summaryTone: isIncoming ? 'attack_in' : 'attack_out',
+    extraBadge: chainCount > 0 ? `Seq. +${chainCount}` : undefined
+  };
+}
 
 function isStatAttackBuffed(c: FilteredBoardCreature, def: CardDef): boolean {
   return getEffectiveAtk(c) > (def.attack ?? c.baseAttack);
@@ -362,12 +492,11 @@ export function ArenaView({
           : `Partida online iniciada! Aguardando ${initialOnlineView?.opponent.name ?? 'oponente'}...`
         : `Duelo vs Bot ${difficultyLabel} — defensor rival já em campo. Jogue, descarte ou troque cartas e encerre o turno.`)
   );
-  const [popups, setPopups] = useState<FloatingPopup[]>([]);
-  const [activeCallout, setActiveCallout] = useState<ActionCallout | null>(null);
+  const [popups, setPopups] = useState<LocalFloatingPopup[]>([]);
   const [animMap, setAnimMap] = useState<Record<string, string>>({});
   const [zoomPulse, setZoomPulse] = useState(false);
   const [hpFlash, setHpFlash] = useState<{ player: boolean; ai: boolean }>({ player: false, ai: false });
-  const [cutIn, setCutIn] = useState<CutInBanner | null>(null);
+  const [cutIn, setCutIn] = useState<CutInOverlayData | null>(null);
   const [cutInReady, setCutInReady] = useState(false);
   const [flyingCard, setFlyingCard] = useState<FlyingCardState | null>(null);
   const [impactRings, setImpactRings] = useState<ImpactRingState[]>([]);
@@ -379,7 +508,6 @@ export function ArenaView({
   const [autoResolving, setAutoResolving] = useState(false);
   const [onlineEndTurnPending, setOnlineEndTurnPending] = useState(false);
   const [choreoRunning, setChoreoRunning] = useState(false);
-  const [calloutBusy, setCalloutBusy] = useState(false);
 
   const view: FilteredGameView = isOnline && onlineView ? onlineView : createPlayerView(game, 'player');
   const opponentLabel = isOnline ? view.opponent.name : `Bot ${difficultyLabel}`;
@@ -389,10 +517,6 @@ export function ArenaView({
       : 0;
 
   const popupIdRef = useRef(1);
-  const calloutIdRef = useRef(1);
-  const calloutQueueRef = useRef<ActionCallout[]>([]);
-  const calloutTimerRef = useRef<number | null>(null);
-  const calloutActiveRef = useRef(false);
   const cutInIdRef = useRef(1);
   const impactRingIdRef = useRef(1);
   const reportedResultRef = useRef(false);
@@ -401,6 +525,7 @@ export function ArenaView({
   const cutInTimerRef = useRef<number | null>(null);
   const cutInDoneRef = useRef<(() => void) | null>(null);
   const cutInActiveRef = useRef(false);
+  const cutInMaxVideoMsRef = useRef<number | null>(null);
   const choreoBusyRef = useRef(false);
   const choreoRunIdRef = useRef(0);
   const choreoTimersRef = useRef<number[]>([]);
@@ -472,63 +597,18 @@ export function ArenaView({
   }, []);
 
   const pushPopup = useCallback(
-    (side: Side, slot: number | 'core', badge: string, tone: CalloutTone, detail?: string) => {
+    (side: Side, slot: number | 'core', badge: string, tone: PopupTone, detail?: string) => {
       const id = popupIdRef.current++;
       setPopups((prev) => {
         const sameTarget = prev.filter((p) => p.side === side && p.slot === slot);
         const stackIndex = Math.min(2, sameTarget.length);
         return [...prev.slice(-10), { id, side, slot, badge, detail, tone, stackIndex }];
       });
-      scheduleChoreoTimer(1520, fxTimersRef, () => {
+      scheduleChoreoTimer(1680, fxTimersRef, () => {
         setPopups((prev) => prev.filter((p) => p.id !== id));
       });
     },
     []
-  );
-
-  const advanceCalloutQueue = useCallback(() => {
-    if (calloutActiveRef.current) return;
-    const next = calloutQueueRef.current.shift();
-    if (!next) {
-      calloutActiveRef.current = false;
-      setCalloutBusy(false);
-      setActiveCallout(null);
-      return;
-    }
-    calloutActiveRef.current = true;
-    setCalloutBusy(true);
-    setActiveCallout(next);
-    const ms = next.durationMs ?? CALLOUT_READ_TIMING.bannerActionMs;
-    calloutTimerRef.current = window.setTimeout(() => {
-      calloutTimerRef.current = null;
-      calloutActiveRef.current = false;
-      setActiveCallout(null);
-      if (calloutQueueRef.current.length > 0) {
-        advanceCalloutQueue();
-      } else {
-        setCalloutBusy(false);
-      }
-    }, ms);
-  }, []);
-
-  const pushCallout = useCallback(
-    (entry: Omit<ActionCallout, 'id'>) => {
-      const important = entry.tone === 'evolve' || entry.tone === 'spell' || entry.tone === 'destroy';
-      const durationMs =
-        entry.durationMs ??
-        (important ? CALLOUT_READ_TIMING.bannerImportantMs : CALLOUT_READ_TIMING.bannerActionMs);
-      const item: ActionCallout = { ...entry, id: calloutIdRef.current++, durationMs };
-      // Fila cadenciada FIFO: garante leitura completa de cada ação sem atropelar legendas anteriores
-      if (calloutQueueRef.current.length >= 16) {
-        calloutQueueRef.current.shift();
-      }
-      calloutQueueRef.current.push(item);
-      setCalloutBusy(true);
-      if (!calloutActiveRef.current) {
-        advanceCalloutQueue();
-      }
-    },
-    [advanceCalloutQueue]
   );
 
   const burstSlot = useCallback(
@@ -591,21 +671,18 @@ export function ArenaView({
   }, []);
 
   const applyStepImpactFx = useCallback(
-    (step: AttackImpactStep, atkCard: CardDef | undefined, revealedSnapshot?: FilteredBoardCreature) => {
+    (step: AttackImpactStep, _atkCard: CardDef | undefined, revealedSnapshot?: FilteredBoardCreature) => {
       const heavy = step.killed || step.damage >= 4 || step.isDirectCore;
       const targetKey = `${step.targetSide}-${step.targetSlot}`;
-      const ringColor = step.killed
-        ? '#FF7E75'
-        : step.isChain || step.isCoreSplash
-          ? '#89CDE2'
-          : step.mitigated > 0 && step.damage === 0
-            ? '#89CDE2'
-            : '#F4C86A';
+      const isShieldBlock = step.mitigated > 0 && step.damage === 0;
+      const particleColor = getDamageColor(step.targetSide, isShieldBlock);
+      const ringColor = step.killed ? '#FF6E64' : particleColor;
+      const popupTone = getDamageTone(step.targetSide, step.killed, isShieldBlock);
 
       arcanaAudio.playDamage(heavy);
       triggerHaptic(step.killed || step.isDirectCore ? 'damage' : step.isChain ? 'advantage' : 'attack');
       spawnImpactRing(step.targetSide, step.targetSlot, ringColor, heavy);
-      burstSlot(step.targetSide, step.targetSlot, ringColor, heavy ? 28 : 18, 'slash');
+      burstSlot(step.targetSide, step.targetSlot, particleColor, heavy ? 30 : 20, 'slash');
 
       if (step.targetSlot === 'core') {
         triggerHpFlash(step.targetSide);
@@ -619,7 +696,7 @@ export function ArenaView({
           setRevealedOverrideMap((prev) => ({ ...prev, [targetKey]: revealedSnapshot }));
           triggerAnim(targetKey, 'animate-flip-in', 520);
         } else {
-          triggerAnim(targetKey, 'animate-hit-heavy', 320);
+          triggerAnim(targetKey, 'animate-hit-heavy', 360);
         }
         setPendingDamageMap((prev) => ({
           ...prev,
@@ -630,30 +707,21 @@ export function ArenaView({
         }
       }
 
+      const detailParts: string[] = [];
+      if (revealedSnapshot) detailParts.push('Revelada!');
+      if (step.isChain) detailParts.push('Sequência');
+      else if (step.isCoreSplash) detailParts.push('Pulso Solar');
+      if (step.mitigated > 0) detailParts.push(`Casca -${step.mitigated}`);
+
       pushPopup(
         step.targetSide,
         step.targetSlot,
-        step.popupBadge,
-        step.tone,
-        revealedSnapshot ? `Revelada! ${step.popupDetail ?? ''}`.trim() : step.popupDetail
+        step.killed ? `${step.popupBadge} KO!` : step.popupBadge,
+        popupTone,
+        detailParts.length > 0 ? detailParts.join(' · ') : step.popupDetail
       );
-      pushCallout({
-        tone: step.tone,
-        card: atkCard,
-        cardRole: step.cardRole,
-        targetCard: step.targetCard,
-        targetRole: step.targetRole,
-        effects: step.effects,
-        tag: step.bannerTag,
-        title: step.bannerTitle,
-        detail: step.bannerDetail,
-        delta: step.bannerDelta,
-        stepNumber: step.stepNumber,
-        totalSteps: step.totalSteps,
-        durationMs: step.totalSteps > 1 ? CALLOUT_READ_TIMING.bannerHitMs : CALLOUT_READ_TIMING.bannerActionMs
-      });
     },
-    [burstSlot, pushCallout, pushPopup, spawnImpactRing, triggerAnim, triggerHpFlash]
+    [burstSlot, pushPopup, spawnImpactRing, triggerAnim, triggerHpFlash]
   );
 
   const runAttackChoreography = useCallback(
@@ -695,28 +763,21 @@ export function ArenaView({
       ) {
         for (const s of steps) {
           const heavy = s.killed || s.damage >= 4 || s.isDirectCore;
+          const isShieldBlock = s.mitigated > 0 && s.damage === 0;
+          const particleColor = getDamageColor(s.targetSide, isShieldBlock);
           if (s.targetSlot === 'core') {
             triggerHpFlash(s.targetSide);
           } else {
             triggerAnim(`${s.targetSide}-${s.targetSlot}`, 'animate-hit', 280);
           }
-          burstSlot(s.targetSide, s.targetSlot, s.isChain ? '#89CDE2' : '#F4C86A', heavy ? 24 : 16, 'slash');
-          pushPopup(s.targetSide, s.targetSlot, s.popupBadge, s.tone, s.popupDetail);
-          pushCallout({
-            tone: s.tone,
-            card: atkCard,
-            cardRole: s.cardRole,
-            targetCard: s.targetCard,
-            targetRole: s.targetRole,
-            effects: s.effects,
-            tag: s.bannerTag,
-            title: s.bannerTitle,
-            detail: s.bannerDetail,
-            delta: s.bannerDelta,
-            stepNumber: s.stepNumber,
-            totalSteps: s.totalSteps,
-            durationMs: steps.length > 1 ? CALLOUT_READ_TIMING.bannerHitMs : CALLOUT_READ_TIMING.bannerActionMs
-          });
+          burstSlot(s.targetSide, s.targetSlot, particleColor, heavy ? 26 : 18, 'slash');
+          pushPopup(
+            s.targetSide,
+            s.targetSlot,
+            s.killed ? `${s.popupBadge} KO!` : s.popupBadge,
+            getDamageTone(s.targetSide, s.killed, isShieldBlock),
+            s.popupDetail
+          );
         }
         const afterAttacker = res.state.players[attackerSide].board[slot];
         if (afterAttacker && afterAttacker.permanentAttackBonus > rawAttacker!.permanentAttackBonus) {
@@ -825,7 +886,7 @@ export function ArenaView({
       setChoreoRunning(false);
       onComplete();
     },
-    [animationSpeed, applyStepImpactFx, burstSlot, pushCallout, pushPopup, triggerAnim, triggerHpFlash]
+    [animationSpeed, applyStepImpactFx, burstSlot, pushPopup, triggerAnim, triggerHpFlash]
   );
 
   const runOnlineAttackChoreography = useCallback(
@@ -872,39 +933,24 @@ export function ArenaView({
           const latestTargetBoard = ts === 'player' ? latestView.me.board : latestView.opponent.board;
           const prevTargetCreature = typeof ev.targetSlot === 'number' ? prevTargetBoard[ev.targetSlot] : null;
           const latestTargetCreature = typeof ev.targetSlot === 'number' ? latestTargetBoard[ev.targetSlot] : null;
-          const targetCard =
-            (prevTargetCreature && !prevTargetCreature.isHidden ? CARD_MAP[prevTargetCreature.cardId] : undefined) ??
-            (latestTargetCreature && !latestTargetCreature.isHidden ? CARD_MAP[latestTargetCreature.cardId] : undefined) ??
-            findCardFromEventText(ev.text);
+          const isKilled = typeof ev.targetSlot === 'number' && prevTargetCreature !== null && latestTargetCreature === null;
           const hasCasca = ev.text.includes('Casca');
-          const effs: string[] = [];
-          if (isChain) effs.push('Ataque em sequência');
-          if (prevTargetCreature?.isHidden && targetCard) effs.push(`${targetCard.name} revelada!`);
-          if (hasCasca) effs.push('Reação: Casca Ancestral (-1 dano)');
-          if (ev.text.includes('Pulso Solar')) effs.push('Pulso Solar (+1 Vida Núcleo)');
+          const amt = ev.amount ?? 1;
+          const color = getDamageColor(ts, hasCasca && amt === 0);
           if (ev.targetSlot === 'core') {
             triggerHpFlash(ts);
-            burstSlot(ts, 'core', '#F2746B', 22, 'slash');
-            pushPopup(ts, 'core', `-${ev.amount ?? 1} Vida`, 'damage', ev.kind === 'damage' ? 'Sequência!' : 'Ataque direto');
+            burstSlot(ts, 'core', color, 24, 'slash');
+            pushPopup(ts, 'core', `-${amt} Vida`, getDamageTone(ts, false, false), isChain ? 'Sequência' : 'Ataque direto');
           } else if (typeof ev.targetSlot === 'number') {
             triggerAnim(`${ts}-${ev.targetSlot}`, prevTargetCreature?.isHidden ? 'animate-flip-in' : 'animate-hit', 360);
-            burstSlot(ts, ev.targetSlot, ev.kind === 'damage' ? '#89CDE2' : '#F4C86A', 18, 'slash');
-            pushPopup(ts, ev.targetSlot, `-${ev.amount ?? 1} DEF`, ev.kind === 'damage' ? 'spell' : 'damage');
-          }
-          const callout = calloutFromLogEvent(ev, {
-            card: atkCard,
-            cardRole: isChain ? 'Sequência' : 'Atacante',
-            targetCard: targetCard && targetCard.id !== atkCard?.id ? targetCard : undefined,
-            targetRole: hasCasca ? 'Reação: Casca' : targetCard ? 'Defensora' : undefined,
-            effects: effs.length > 0 ? effs : undefined
-          });
-          if (callout) {
-            pushCallout({
-              ...callout,
-              stepNumber: i + 1,
-              totalSteps: allEvs.length,
-              durationMs: allEvs.length > 1 ? CALLOUT_READ_TIMING.bannerHitMs : CALLOUT_READ_TIMING.bannerActionMs
-            });
+            burstSlot(ts, ev.targetSlot, color, isKilled ? 28 : 20, 'slash');
+            pushPopup(
+              ts,
+              ev.targetSlot,
+              isKilled ? `-${amt} KO!` : `-${amt} DEF`,
+              getDamageTone(ts, isKilled, hasCasca && amt === 0),
+              hasCasca ? 'Casca -1' : isChain ? 'Sequência' : undefined
+            );
           }
         }
         setRevealedOverrideMap({});
@@ -999,25 +1045,35 @@ export function ArenaView({
           const isChain = i > 0;
           const amt = ev.amount ?? 1;
           const hasCasca = ev.text.includes('Casca');
+          const isShieldBlock = hasCasca && amt === 0;
           const wasTargetHidden = Boolean(prevTargetSnap?.isHidden);
-          const effs: string[] = [];
-          if (isChain) effs.push('Ataque em sequência');
-          if (wasTargetHidden && targetCardSnap) effs.push(`${targetCardSnap.name} revelada!`);
-          if (hasCasca) effs.push('Reação: Casca Ancestral (-1 dano)');
-          if (ev.text.includes('Pulso Solar')) effs.push('Pulso Solar (+1 Vida Núcleo)');
-          arcanaAudio.playDamage(amt >= 4 || ev.targetSlot === 'core');
+          const isKilled = typeof ev.targetSlot === 'number' && prevTargetSnap !== null && latestTargetSnap === null;
+          const particleColor = getDamageColor(tsSnap, isShieldBlock);
+          const ringColor = isKilled ? '#FF6E64' : particleColor;
+          const tone = getDamageTone(tsSnap, isKilled, isShieldBlock);
+          arcanaAudio.playDamage(isKilled || amt >= 4 || ev.targetSlot === 'core');
           if (ev.targetSlot === 'core') {
             triggerHpFlash(tsSnap);
-            spawnImpactRing(tsSnap, 'core', isChain ? '#89CDE2' : '#F2746B', true);
-            burstSlot(tsSnap, 'core', isChain ? '#89CDE2' : '#F2746B', 24, 'slash');
-            pushPopup(tsSnap, 'core', `-${amt} Vida`, isChain ? 'spell' : 'damage', isChain ? 'Sequência!' : 'Ataque direto');
+            spawnImpactRing(tsSnap, 'core', ringColor, true);
+            burstSlot(tsSnap, 'core', particleColor, 26, 'slash');
+            pushPopup(
+              tsSnap,
+              'core',
+              `-${amt} Vida`,
+              tone,
+              ev.text.includes('Pulso Solar') ? 'Pulso Solar' : isChain ? 'Sequência' : 'Ataque direto'
+            );
             setPendingCoreDelta((prev) => ({ ...prev, [tsSnap]: prev[tsSnap] + amt }));
           } else if (typeof ev.targetSlot === 'number') {
+            const targetKey = `${tsSnap}-${ev.targetSlot}`;
             if (wasTargetHidden && tsSnap === 'ai') {
               arcanaAudio.playFlip();
               const revealSnap: FilteredBoardCreature | null =
                 latestTargetSnap && !latestTargetSnap.isHidden
-                  ? { ...latestTargetSnap, currentDef: latestTargetSnap.currentDef + amt }
+                  ? {
+                      ...latestTargetSnap,
+                      currentDef: Math.min(latestTargetSnap.maxDef, latestTargetSnap.currentDef + amt)
+                    }
                   : targetCardSnap
                     ? {
                         instanceId: prevTargetSnap!.instanceId,
@@ -1044,31 +1100,29 @@ export function ArenaView({
               if (revealSnap) {
                 setRevealedOverrideMap((prev) => ({ ...prev, [`ai-${ev.targetSlot}`]: revealSnap }));
               }
-              triggerAnim(`${tsSnap}-${ev.targetSlot}`, 'animate-flip-in', 520);
+              triggerAnim(targetKey, 'animate-flip-in', 520);
             } else {
-              triggerAnim(`${tsSnap}-${ev.targetSlot}`, 'animate-hit-heavy', 320);
+              triggerAnim(targetKey, 'animate-hit-heavy', 360);
             }
-            spawnImpactRing(tsSnap, ev.targetSlot, isChain ? '#89CDE2' : '#F4C86A', amt >= 4);
-            burstSlot(tsSnap, ev.targetSlot, isChain ? '#89CDE2' : '#F4C86A', 20, 'slash');
-            pushPopup(tsSnap, ev.targetSlot, `-${amt} DEF`, isChain ? 'spell' : 'damage', wasTargetHidden ? 'Revelada!' : isChain ? 'Sequência!' : undefined);
-            setPendingDamageMap((prev) => ({ ...prev, [`${tsSnap}-${ev.targetSlot}`]: (prev[`${tsSnap}-${ev.targetSlot}`] ?? 0) + amt }));
+            if (isKilled) {
+              setPendingKilledMap((prev) => ({ ...prev, [targetKey]: true }));
+            }
+            const detailParts: string[] = [];
+            if (wasTargetHidden) detailParts.push('Revelada!');
+            if (isChain) detailParts.push('Sequência');
+            if (hasCasca) detailParts.push('Casca -1');
+            spawnImpactRing(tsSnap, ev.targetSlot, ringColor, isKilled || amt >= 4);
+            burstSlot(tsSnap, ev.targetSlot, particleColor, isKilled ? 30 : 20, 'slash');
+            pushPopup(
+              tsSnap,
+              ev.targetSlot,
+              isKilled ? `-${amt} KO!` : `-${amt} DEF`,
+              tone,
+              detailParts.length > 0 ? detailParts.join(' · ') : undefined
+            );
+            setPendingDamageMap((prev) => ({ ...prev, [targetKey]: (prev[targetKey] ?? 0) + amt }));
           }
 
-          const c = calloutFromLogEvent(ev, {
-            card: atkCard,
-            cardRole: isChain ? 'Sequência' : 'Atacante',
-            targetCard: targetCardSnap && targetCardSnap.id !== atkCard.id ? targetCardSnap : undefined,
-            targetRole: hasCasca ? 'Reação: Casca' : targetCardSnap ? 'Defensora' : undefined,
-            effects: effs.length > 0 ? effs : undefined
-          });
-          if (c) {
-            pushCallout({
-              ...c,
-              stepNumber: i + 1,
-              totalSteps: allEvs.length,
-              durationMs: allEvs.length > 1 ? CALLOUT_READ_TIMING.bannerHitMs : CALLOUT_READ_TIMING.bannerActionMs
-            });
-          }
           setFeedback(ev.text);
         });
       }
@@ -1092,11 +1146,11 @@ export function ArenaView({
       setOnlineView(latestView);
       onComplete();
     },
-    [animationSpeed, burstSlot, pushCallout, pushPopup, spawnImpactRing, triggerAnim, triggerHpFlash, view.me.board, view.opponent.board]
+    [animationSpeed, burstSlot, pushPopup, spawnImpactRing, triggerAnim, triggerHpFlash, view.me.board, view.opponent.board]
   );
 
   const emitEvolveFeedback = useCallback(
-    (side: Side, slot: number, prevCard: CardDef | undefined, evoCard: CardDef | undefined, damageTaken: number) => {
+    (side: Side, slot: number, _prevCard: CardDef | undefined, evoCard: CardDef | undefined, _damageTaken: number) => {
       pushPopup(
         side,
         slot,
@@ -1107,32 +1161,12 @@ export function ArenaView({
       if (evoCard?.talent === 'spirit_link') {
         pushPopup(side, slot, '+1 CARTA', 'buff', 'Elo Espiritual');
       } else if (evoCard?.talent === 'mist_veil') {
-        pushPopup(side, 'core', '+2 Vida', 'heal', 'Véu de Névoa');
+        const healColor = getHealColor(side);
+        burstSlot(side, 'core', healColor, 18, 'rise');
+        pushPopup(side, 'core', '+2 Vida', getHealTone(side), 'Véu de Névoa');
       }
-      const evoEffects: string[] = [];
-      if (evoCard?.talent === 'spirit_link') evoEffects.push('Elo Espiritual (+1 carta)');
-      if (evoCard?.talent === 'mist_veil') evoEffects.push('Véu de Névoa (+2 Vida Núcleo)');
-      evoEffects.push(`Dano preservado: ${damageTaken}`);
-
-      pushCallout({
-        tone: 'evolve',
-        card: evoCard,
-        cardRole: 'Evolução',
-        targetCard: prevCard,
-        targetRole: 'Forma base',
-        effects: evoEffects,
-        tag: 'Evolução',
-        title: `${prevCard?.name ?? 'Criatura'} → ${evoCard?.name ?? ''}`,
-        detail:
-          evoCard?.talent === 'spirit_link'
-            ? `${evoCard.name} ativou Elo Espiritual (+1 carta). Dano preservado na nova forma: ${damageTaken}.`
-            : evoCard?.talent === 'mist_veil'
-              ? `${evoCard.name} ativou Véu de Névoa (+2 Vida no Núcleo). Dano preservado na nova forma: ${damageTaken}.`
-              : `${prevCard?.name ?? 'Criatura'} evoluiu para ${evoCard?.name ?? ''}, mantendo ${damageTaken} de dano já recebido.`,
-        delta: `Est. ${'I'.repeat(evoCard?.stage ?? 2)}`
-      });
     },
-    [pushPopup, pushCallout]
+    [burstSlot, pushPopup]
   );
 
   const finishCutIn = useCallback(() => {
@@ -1143,6 +1177,7 @@ export function ArenaView({
     const done = cutInDoneRef.current;
     cutInDoneRef.current = null;
     cutInActiveRef.current = false;
+    cutInMaxVideoMsRef.current = null;
     setCutIn(null);
     setCutInReady(false);
     if (done) done();
@@ -1154,15 +1189,17 @@ export function ArenaView({
       window.clearTimeout(cutInTimerRef.current);
     }
     // Start the playback cap only once frame 0 is actually ready/playing
-    cutInTimerRef.current = window.setTimeout(finishCutIn, speedCfg.maxVideoMs);
+    const capMs = cutInMaxVideoMsRef.current ?? speedCfg.maxVideoMs;
+    cutInTimerRef.current = window.setTimeout(finishCutIn, capMs);
   }, [finishCutIn, speedCfg.maxVideoMs]);
 
   const triggerCutIn = useCallback(
-    (card: CardDef, label: string, color: string, onDone?: () => void) => {
+    (card: CardDef, label: string, color: string, onDone?: () => void, meta?: CutInPreviewMeta) => {
       if (cutInTimerRef.current) {
         window.clearTimeout(cutInTimerRef.current);
         cutInTimerRef.current = null;
       }
+      cutInMaxVideoMsRef.current = null;
       if (animationSpeed === 'instantaneo') {
         cutInDoneRef.current = null;
         cutInActiveRef.current = false;
@@ -1174,12 +1211,59 @@ export function ArenaView({
       cutInDoneRef.current = onDone ?? null;
       cutInActiveRef.current = true;
       setCutInReady(!card.videoPath);
-      setCutIn({ id: cutInIdRef.current++, card, label, color });
+      setCutIn({ id: cutInIdRef.current++, card, label, color, meta });
       // For videos, keep a safety timeout until onVideoReady resets the exact playback cap
       const duration = card.videoPath ? speedCfg.maxVideoMs + 800 : speedCfg.staticMs;
       cutInTimerRef.current = window.setTimeout(finishCutIn, duration);
     },
     [animationSpeed, speedCfg.maxVideoMs, speedCfg.staticMs, finishCutIn]
+  );
+
+  const triggerEvolutionCutIn = useCallback(
+    (
+      spec: EvolutionVideoSpec,
+      fromCardOverride: CardDef | undefined,
+      isEnemy: boolean,
+      meta: CutInPreviewMeta | undefined,
+      onDone?: () => void
+    ) => {
+      if (cutInTimerRef.current) {
+        window.clearTimeout(cutInTimerRef.current);
+        cutInTimerRef.current = null;
+      }
+      const evoCfg = getEvolutionPlaybackConfig(animationSpeed);
+      if (animationSpeed === 'instantaneo' || evoCfg.maxVideoMs <= 0) {
+        cutInDoneRef.current = null;
+        cutInActiveRef.current = false;
+        cutInMaxVideoMsRef.current = null;
+        setCutIn(null);
+        setCutInReady(false);
+        if (onDone) onDone();
+        return;
+      }
+      const targetCard = spec.toCard;
+      const shownFrom = spec.exactMatch ? (fromCardOverride ?? spec.fromCard) : spec.fromCard;
+      cutInDoneRef.current = onDone ?? null;
+      cutInActiveRef.current = true;
+      cutInMaxVideoMsRef.current = evoCfg.maxVideoMs;
+      setCutInReady(false);
+      setCutIn({
+        id: cutInIdRef.current++,
+        card: targetCard,
+        fromCard: shownFrom,
+        label: isEnemy ? 'EVOLUÇÃO INIMIGA' : 'EVOLUÇÃO',
+        color: ELEMENTS[targetCard.element].color,
+        meta,
+        videoPathOverride: spec.videoPath,
+        videoCropTopOverride: spec.videoCropTop,
+        isEvolution: true,
+        progressDurationMs: Math.round(4200 / evoCfg.playbackRate),
+        playbackRateOverride: evoCfg.playbackRate,
+        maxDurationMsOverride: evoCfg.maxVideoMs
+      });
+      cutInTimerRef.current = window.setTimeout(finishCutIn, evoCfg.maxVideoMs + 1400);
+    },
+    [animationSpeed, finishCutIn]
   );
 
   const playEndTurnHealFx = useCallback(
@@ -1195,42 +1279,20 @@ export function ArenaView({
             playedHeal = true;
           }
           const isPearl = ev.text.includes('Amuleto de Pérola');
-          const boardSlot = isPearl ? ev.slot : typeof ev.targetSlot === 'number' ? ev.targetSlot : undefined;
-          const boardCreature =
-            boardSlot !== undefined ? nextState.players[ev.targetSide].board[boardSlot] : null;
-          const creatureCard = boardCreature ? CARD_MAP[boardCreature.cardId] : undefined;
-          const pearlRelic = CARD_MAP.relic_005;
-
-          burstSlot(ev.targetSide, ev.targetSlot, '#7FE0A1', 18, 'rise');
+          const healColor = getHealColor(ev.targetSide);
+          const healTone = getHealTone(ev.targetSide);
+          burstSlot(ev.targetSide, ev.targetSlot, healColor, 20, 'rise');
           pushPopup(
             ev.targetSide,
             ev.targetSlot,
             `+${ev.amount ?? 1} ${ev.targetSlot === 'core' ? 'Vida' : 'DEF'}`,
-            'heal',
+            healTone,
             isPearl ? 'Amuleto de Pérola' : 'Maré Serena'
           );
-          pushCallout({
-            tone: 'heal',
-            card: creatureCard ?? (isPearl ? pearlRelic : undefined),
-            cardRole: creatureCard ? (isPearl ? 'Portadora' : 'Passiva') : 'Relíquia',
-            targetCard: isPearl && creatureCard ? pearlRelic : undefined,
-            targetRole: isPearl && creatureCard ? 'Relíquia ativa' : undefined,
-            effects: [
-              isPearl
-                ? 'Amuleto de Pérola (+1 Vida do Núcleo)'
-                : 'Maré Serena (+1 DEF no início do turno)'
-            ],
-            tag: isPearl ? 'Relíquia · Recuperação' : 'Passiva · Recuperação',
-            title: isPearl
-              ? `${creatureCard?.name ?? 'Relíquia'} · Amuleto de Pérola`
-              : `${creatureCard?.name ?? 'Criatura'} · Maré Serena`,
-            detail: ev.text,
-            delta: `+${ev.amount ?? 1} ${ev.targetSlot === 'core' ? 'Vida' : 'DEF'}`
-          });
         }
       }
     },
-    [burstSlot, pushPopup, pushCallout]
+    [burstSlot, pushPopup]
   );
 
   const restartMatch = useCallback((overrideHandSize?: unknown) => {
@@ -1241,10 +1303,6 @@ export function ArenaView({
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
     if (autoResolveTimerRef.current) window.clearTimeout(autoResolveTimerRef.current);
     if (cutInTimerRef.current) window.clearTimeout(cutInTimerRef.current);
-    if (calloutTimerRef.current) window.clearTimeout(calloutTimerRef.current);
-    calloutTimerRef.current = null;
-    calloutQueueRef.current = [];
-    calloutActiveRef.current = false;
     clearChoreography();
     cutInDoneRef.current = null;
     cutInActiveRef.current = false;
@@ -1256,10 +1314,8 @@ export function ArenaView({
     setSpotlight(null);
     setCutIn(null);
     setAutoResolving(false);
-    setCalloutBusy(false);
     setPaused(false);
     setPopups([]);
-    setActiveCallout(null);
     arcanaAudio.pauseBgm(false);
     arcanaAudio.playTurn();
     setFeedback(`Nova partida iniciada (mão de ${resolvedHandSize} cartas). Defensor adversário já posicionado.`);
@@ -1322,74 +1378,70 @@ export function ArenaView({
         burstSlot(visualSide, ev.slot, '#E7B75F', 18, 'rise');
         pushPopup(visualSide, ev.slot, '+RELÍQUIA', 'relic');
       } else if (ev.kind === 'attack') {
-        arcanaAudio.playDamage((ev.amount ?? 0) >= 4);
+        const amt = ev.amount ?? 1;
+        const color = getDamageColor(visualTargetSide);
+        arcanaAudio.playDamage(amt >= 4);
         if (ev.slot !== undefined) {
           triggerAnim(`${visualSide}-${ev.slot}`, visualSide === 'player' ? 'animate-lunge-up' : 'animate-lunge-down', 340);
         }
         if (ev.targetSlot === 'core') {
           triggerHaptic('damage');
           triggerHpFlash(visualTargetSide);
-          burstSlot(visualTargetSide, 'core', '#F2746B', 26, 'slash');
-          pushPopup(visualTargetSide, 'core', `-${ev.amount ?? 1} HP`, 'damage', 'Ataque direto');
+          burstSlot(visualTargetSide, 'core', color, 26, 'slash');
+          pushPopup(visualTargetSide, 'core', `-${amt} Vida`, getDamageTone(visualTargetSide), 'Ataque direto');
         } else if (typeof ev.targetSlot === 'number') {
-          triggerAnim(`${visualTargetSide}-${ev.targetSlot}`, 'animate-hit', 300);
-          burstSlot(visualTargetSide, ev.targetSlot, '#F2746B', 22, 'slash');
-          pushPopup(visualTargetSide, ev.targetSlot, `-${ev.amount ?? 1}`, 'damage');
+          triggerAnim(`${visualTargetSide}-${ev.targetSlot}`, 'animate-hit', 320);
+          burstSlot(visualTargetSide, ev.targetSlot, color, 22, 'slash');
+          pushPopup(visualTargetSide, ev.targetSlot, `-${amt} DEF`, getDamageTone(visualTargetSide));
         }
       } else if (ev.kind === 'damage' && ev.targetSlot !== undefined) {
+        const amt = ev.amount ?? 1;
         const lowerText = ev.text.toLowerCase();
         const isChain = lowerText.includes('sequência') || lowerText.includes('cadeia');
-        const detail = isChain ? (ev.text.includes('Casca -1') ? 'Sequência · Casca -1' : 'Sequência!') : undefined;
+        const hasCasca = ev.text.includes('Casca');
+        const isShieldBlock = hasCasca && amt === 0;
+        const color = getDamageColor(visualTargetSide, isShieldBlock);
+        const detail = isChain ? (hasCasca ? 'Sequência · Casca -1' : 'Sequência') : undefined;
         if (ev.targetSlot === 'core') {
           triggerHpFlash(visualTargetSide);
-          burstSlot(visualTargetSide, 'core', isChain ? '#89CDE2' : '#F2746B', 18, 'slash');
-          pushPopup(visualTargetSide, 'core', `-${ev.amount ?? 1} HP`, isChain ? 'spell' : 'damage', detail);
+          burstSlot(visualTargetSide, 'core', color, 20, 'slash');
+          pushPopup(visualTargetSide, 'core', `-${amt} Vida`, getDamageTone(visualTargetSide, false, isShieldBlock), detail);
         } else if (typeof ev.targetSlot === 'number') {
-          triggerAnim(`${visualTargetSide}-${ev.targetSlot}`, 'animate-hit', 260);
-          burstSlot(visualTargetSide, ev.targetSlot, isChain ? '#F4C86A' : '#F2746B', 14, 'slash');
-          pushPopup(visualTargetSide, ev.targetSlot, `-${ev.amount ?? 1}`, isChain ? 'spell' : 'damage', detail);
+          triggerAnim(`${visualTargetSide}-${ev.targetSlot}`, 'animate-hit', 280);
+          burstSlot(visualTargetSide, ev.targetSlot, color, 16, 'slash');
+          pushPopup(visualTargetSide, ev.targetSlot, `-${amt} DEF`, getDamageTone(visualTargetSide, false, isShieldBlock), detail);
         }
       } else if (ev.kind === 'heal') {
         arcanaAudio.playHeal();
         if (ev.targetSlot !== undefined) {
-          burstSlot(visualTargetSide, ev.targetSlot, '#7FE0A1', 18, 'rise');
-          pushPopup(visualTargetSide, ev.targetSlot, `+${ev.amount ?? 1} CURA`, 'heal');
+          burstSlot(visualTargetSide, ev.targetSlot, getHealColor(visualTargetSide), 20, 'rise');
+          pushPopup(
+            visualTargetSide,
+            ev.targetSlot,
+            `+${ev.amount ?? 1} ${ev.targetSlot === 'core' ? 'Vida' : 'DEF'}`,
+            getHealTone(visualTargetSide)
+          );
         }
       } else if (ev.kind === 'buff' && ev.slot !== undefined) {
         pushPopup(visualSide, ev.slot, '+1 ATQ', 'buff', 'Buff perm.');
       } else if (ev.kind === 'spell') {
         if (ev.targetSlot !== undefined) {
-          burstSlot(visualTargetSide, ev.targetSlot, '#7AD1E8', 24, 'spell');
+          const isSpellDamage = Boolean(ev.amount);
+          const color = isSpellDamage ? getDamageColor(visualTargetSide) : '#7AD1E8';
+          burstSlot(visualTargetSide, ev.targetSlot, color, 24, 'spell');
           if (ev.amount) {
-            pushPopup(visualTargetSide, ev.targetSlot, `-${ev.amount}`, 'spell');
+            pushPopup(visualTargetSide, ev.targetSlot, `-${ev.amount}`, getDamageTone(visualTargetSide));
           }
         }
       } else if (ev.kind === 'phase') {
         arcanaAudio.playTurn();
       }
-      const slotCreature =
-        typeof ev.slot === 'number'
-          ? (ev.side === 'me' ? nextView.me.board : nextView.opponent.board)[ev.slot]
-          : null;
-      const slotCard =
-        slotCreature && !slotCreature.isHidden ? CARD_MAP[slotCreature.cardId] : undefined;
-      const targetBoard = ev.targetSide === 'me' ? nextView.me.board : nextView.opponent.board;
-      const targetCreature = typeof ev.targetSlot === 'number' ? targetBoard[ev.targetSlot] : null;
-      const targetSlotCard =
-        targetCreature && !targetCreature.isHidden ? CARD_MAP[targetCreature.cardId] : undefined;
-      const callout = calloutFromLogEvent(ev, {
-        card: slotCard,
-        showCardBack: Boolean(ev.kind === 'summon' && ev.side === 'opponent'),
-        targetCard: targetSlotCard,
-        showTargetCardBack: Boolean(targetCreature?.isHidden)
-      });
-      if (callout) pushCallout(callout);
     },
-    [burstSlot, pushPopup, pushCallout, triggerAnim, triggerHpFlash, triggerZoomPulse]
+    [burstSlot, pushPopup, triggerAnim, triggerHpFlash, triggerZoomPulse]
   );
 
   const drainOnlineQueue = useCallback(() => {
-    if (onlineDrainingRef.current || cutInActiveRef.current || choreoBusyRef.current || calloutActiveRef.current) return;
+    if (onlineDrainingRef.current || cutInActiveRef.current || choreoBusyRef.current) return;
     let item = onlineQueueRef.current.shift();
     if (!item) return;
 
@@ -1449,11 +1501,54 @@ export function ArenaView({
       };
 
       if (matchedVideoCard) {
-        triggerCutIn(matchedVideoCard, 'ATAQUE', ELEMENTS[matchedVideoCard.element].color, launchFlight);
+        const atkSide: Side = ev.side === 'me' ? 'player' : 'ai';
+        const atkBoard = atkSide === 'player' ? view.me.board : view.opponent.board;
+        const latestAtkBoard = atkSide === 'player' ? latestView.me.board : latestView.opponent.board;
+        const atkCreature =
+          typeof ev.slot === 'number' ? (latestAtkBoard[ev.slot] ?? atkBoard[ev.slot]) : null;
+        const meta = buildOnlineAttackCutInMeta(
+          atkCreature && !atkCreature.isHidden ? atkCreature : null,
+          matchedVideoCard,
+          ev,
+          chainEvs.length,
+          atkSide === 'ai'
+        );
+        triggerCutIn(matchedVideoCard, atkSide === 'ai' ? 'ATAQUE INIMIGO' : 'ATAQUE', ELEMENTS[matchedVideoCard.element].color, launchFlight, meta);
       } else {
         launchFlight();
       }
       return;
+    }
+
+    if (ev.kind === 'evolve') {
+      const parsed = parseEvolutionEventCards(ev.text, CARD_MAP);
+      const evoSpec = parsed ? resolveEvolutionVideo(parsed.fromCard?.id, parsed.toCard.id, CARD_MAP) : null;
+      if (evoSpec) {
+        const evoVisualSide: Side = ev.side === 'me' ? 'player' : 'ai';
+        const nextBoard = evoVisualSide === 'player' ? nextView.me.board : nextView.opponent.board;
+        const evolvedCreature = typeof ev.slot === 'number' ? nextBoard[ev.slot] : null;
+        const meta: CutInPreviewMeta = {
+          effectiveAttack: evolvedCreature
+            ? evolvedCreature.baseAttack + evolvedCreature.permanentAttackBonus + evolvedCreature.tempAttackBonus
+            : evoSpec.toCard.attack,
+          currentDef: evolvedCreature ? evolvedCreature.currentDef : evoSpec.toCard.defense,
+          maxDef: evolvedCreature ? evolvedCreature.maxDef : evoSpec.toCard.defense,
+          relicCount: evolvedCreature?.relics.length ?? 0,
+          isEvolved: true,
+          hasShieldReady: evoSpec.toCard.talent === 'obsidian_shell',
+          summaryText: `Est. ${'I'.repeat(evoSpec.toCard.stage ?? 2)}`,
+          summaryTone: evoVisualSide === 'player' ? 'heal_in' : 'heal_out'
+        };
+        onlineDrainingRef.current = true;
+        arcanaAudio.playEvolve();
+        triggerHaptic('evolve');
+        triggerEvolutionCutIn(evoSpec, parsed?.fromCard, evoVisualSide === 'ai', meta, () => {
+          applyOnlineEventFx(ev, nextView);
+          onlineDrainingRef.current = false;
+          drainOnlineQueue();
+        });
+        return;
+      }
     }
 
     if (ev.kind === 'summon') arcanaAudio.playSummon();
@@ -1462,17 +1557,15 @@ export function ArenaView({
     else if (ev.kind === 'spell') arcanaAudio.playSpell();
     else if (ev.kind === 'discard') arcanaAudio.playDragRelease();
     applyOnlineEventFx(ev, nextView);
-    if (!calloutActiveRef.current) {
-      drainOnlineQueue();
-    }
-  }, [applyOnlineEventFx, runOnlineAttackChoreography, triggerAnim, triggerCutIn]);
+    drainOnlineQueue();
+  }, [applyOnlineEventFx, runOnlineAttackChoreography, triggerAnim, triggerCutIn, triggerEvolutionCutIn, view.me.board, view.opponent.board]);
 
-  // Resume online event queue automatically after each readable callout finishes
+  // Resume online event queue automatically after each cut-in or choreography completes
   useEffect(() => {
-    if (isOnline && !calloutBusy && !cutIn && !choreoRunning && onlineQueueRef.current.length > 0) {
+    if (isOnline && !cutIn && !choreoRunning && onlineQueueRef.current.length > 0) {
       drainOnlineQueue();
     }
-  }, [isOnline, calloutBusy, cutIn, choreoRunning, drainOnlineQueue]);
+  }, [isOnline, cutIn, choreoRunning, drainOnlineQueue]);
 
   // Subscribe to online match WebSocket updates
   useEffect(() => {
@@ -1485,7 +1578,7 @@ export function ArenaView({
             onlineQueueRef.current.push({ event: ev, nextView });
           }
           drainOnlineQueue();
-        } else if (!onlineDrainingRef.current && !cutInActiveRef.current && !calloutActiveRef.current) {
+        } else if (!onlineDrainingRef.current && !cutInActiveRef.current) {
           setOnlineView(nextView);
         }
         if (!nextView.myTurn) {
@@ -1519,7 +1612,6 @@ export function ArenaView({
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
       if (autoResolveTimerRef.current) window.clearTimeout(autoResolveTimerRef.current);
       if (cutInTimerRef.current) window.clearTimeout(cutInTimerRef.current);
-      if (calloutTimerRef.current) window.clearTimeout(calloutTimerRef.current);
       clearChoreography();
       cutInDoneRef.current = null;
       cutInActiveRef.current = false;
@@ -1625,7 +1717,7 @@ export function ArenaView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cutIn, finishCutIn, spotlight, infoTab, showLog, evolveSlot, selectedHandIdx, paused, isOnline, view.status, restartMatch]);
 
-  // Automated leveled bot turn loop (local mode only — cadenced cleanly after each readable legend finishes)
+  // Automated leveled bot turn loop (local mode only)
   useEffect(() => {
     if (
       isOnline ||
@@ -1633,7 +1725,6 @@ export function ArenaView({
       cutIn !== null ||
       choreoRunning ||
       flyingCard !== null ||
-      calloutBusy ||
       game.status !== 'playing' ||
       game.activeSide !== 'ai'
     ) {
@@ -1641,7 +1732,7 @@ export function ArenaView({
     }
 
     aiTimerRef.current = window.setTimeout(() => {
-      if (cutInActiveRef.current || choreoBusyRef.current || calloutActiveRef.current) return;
+      if (cutInActiveRef.current || choreoBusyRef.current) return;
       const action = computeNextAiAction(game, localDifficulty);
       if (action.type === 'summon') {
         const res = summonCreature(game, 'ai', action.handIndex, action.slot);
@@ -1650,16 +1741,6 @@ export function ArenaView({
             triggerAnim(`ai-${action.slot}`, 'animate-flip-in', 540);
             burstSlot('ai', action.slot, '#D4A359', 20, 'burst');
             pushPopup('ai', action.slot, 'OCULTA', 'summon', `Pos. ${action.slot + 1}`);
-            pushCallout({
-              tone: 'summon',
-              showCardBack: true,
-              cardRole: 'Oculta',
-              effects: ['Revela ao atacar, defender, sofrer magia ou evoluir'],
-              tag: 'Carta Oculta',
-              title: `${opponentLabel} posicionou uma carta`,
-              detail: `Posicionada virada para baixo na Pos. ${action.slot + 1}.`,
-              delta: `Pos. ${action.slot + 1}`
-            });
             setFeedback(
               res.state.log[0] ? mapEventForSeat(res.state.log[0], 'player').text : 'Adversário posicionou uma carta oculta.'
             );
@@ -1676,22 +1757,38 @@ export function ArenaView({
         const res = evolveCreature(game, 'ai', action.slot, action.targetId);
         if (res.ok) {
           const evoCard = CARD_MAP[action.targetId];
+          const nextAiCreature = res.state.players.ai.board[action.slot];
+          const commitAiEvolve = () => {
+            triggerAnim(`ai-${action.slot}`, 'animate-evolve', 660);
+            triggerZoomPulse();
+            burstSlot('ai', action.slot, '#F4C86A', 30, 'rise');
+            emitEvolveFeedback('ai', action.slot, prevCard, evoCard, prevCreature?.damageTaken ?? 0);
+            setFeedback(res.state.log[0]?.text ?? 'Adversário evoluiu criatura.');
+            setGame(res.state);
+          };
+          const evoSpec = resolveEvolutionVideo(prevCreature?.cardId, action.targetId, CARD_MAP);
           arcanaAudio.playEvolve();
           triggerHaptic('evolve');
-          triggerAnim(`ai-${action.slot}`, 'animate-evolve', 660);
-          triggerZoomPulse();
-          burstSlot('ai', action.slot, '#F4C86A', 30, 'rise');
-          emitEvolveFeedback('ai', action.slot, prevCard, evoCard, prevCreature?.damageTaken ?? 0);
-          setFeedback(res.state.log[0]?.text ?? 'Adversário evoluiu criatura.');
-          setGame(res.state);
+          if (evoSpec) {
+            const meta: CutInPreviewMeta = {
+              effectiveAttack: nextAiCreature ? getCreatureAttack(nextAiCreature) : evoCard?.attack,
+              currentDef: nextAiCreature ? getCreatureCurrentDef(nextAiCreature) : evoCard?.defense,
+              maxDef: nextAiCreature ? getCreatureMaxDef(nextAiCreature) : evoCard?.defense,
+              relicCount: nextAiCreature?.relics.length ?? 0,
+              isEvolved: true,
+              hasShieldReady: evoCard?.talent === 'obsidian_shell',
+              summaryText: `Est. ${'I'.repeat(evoCard?.stage ?? 2)}`,
+              summaryTone: 'heal_out'
+            };
+            triggerEvolutionCutIn(evoSpec, prevCard, true, meta, commitAiEvolve);
+          } else {
+            commitAiEvolve();
+          }
         } else {
           setGame(endTurn(game));
         }
       } else if (action.type === 'relic') {
         const relicCard = CARD_MAP[game.players.ai.hand[action.handIndex]];
-        const targetCreature = game.players.ai.board[action.slot];
-        const targetRevealed = Boolean(targetCreature?.revealed);
-        const targetCard = targetCreature && targetRevealed ? CARD_MAP[targetCreature.cardId] : undefined;
         const res = equipRelic(game, 'ai', action.handIndex, action.slot);
         if (res.ok) {
           const relicDelta = getRelicEffectSummary(relicCard);
@@ -1699,21 +1796,6 @@ export function ArenaView({
             triggerAnim(`ai-${action.slot}`, 'animate-zoom-pulse', 440);
             burstSlot('ai', action.slot, '#E7B75F', 18, 'rise');
             pushPopup('ai', action.slot, relicDelta, 'relic', relicCard?.name);
-            pushCallout({
-              tone: 'relic',
-              card: relicCard,
-              cardRole: 'Relíquia',
-              targetCard,
-              showTargetCardBack: !targetRevealed,
-              targetRole: targetRevealed ? 'Equipada' : 'Oculta',
-              effects: [relicDelta],
-              tag: 'Relíquia Inimiga',
-              title: `${relicCard?.name ?? 'Relíquia'} → ${targetCard?.name ?? 'Carta Oculta'}`,
-              detail: targetRevealed
-                ? relicCard?.description ?? `Equipada em ${targetCard?.name ?? 'criatura'}: ${relicDelta}.`
-                : `Relíquia equipada em uma carta oculta (Pos. ${action.slot + 1}): ${relicDelta}.`,
-              delta: relicDelta
-            });
             setFeedback(
               res.state.log[0] ? mapEventForSeat(res.state.log[0], 'player').text : 'Adversário equipou relíquia.'
             );
@@ -1731,96 +1813,41 @@ export function ArenaView({
           const elColor = spellCard ? ELEMENTS[spellCard.element].color : '#7AD1E8';
           const safeLogText = res.state.log[0] ? mapEventForSeat(res.state.log[0], 'player').text : undefined;
           const commitSpell = () => {
-            let linkedTargetCard: CardDef | undefined;
-            let showTargetCardBack = false;
-            let linkedTargetRole: string | undefined;
-            const spellEffects: string[] = [];
-
             if (spellCard?.spellEffect === 'direct_damage_2') {
               arcanaAudio.playDamage(false);
               const tSlot = action.targetSlot ?? game.players.player.board.findIndex((c) => c !== null);
               if (tSlot >= 0 && game.players.player.board[tSlot]) {
                 const targetDef = CARD_MAP[game.players.player.board[tSlot]!.cardId];
                 const mitigated = targetDef?.talent === 'obsidian_shell' && !game.players.player.board[tSlot]!.shellUsedThisTurn;
-                linkedTargetCard = targetDef;
-                linkedTargetRole = mitigated ? 'Reação: Casca' : 'Alvo';
-                if (mitigated) spellEffects.push('Reação: Casca Ancestral (-1 dano)');
-                else spellEffects.push('-2 DEF direta');
-                pushPopup('player', tSlot, mitigated ? '-1' : '-2 DEF', mitigated ? 'shield' : 'damage', mitigated ? 'Casca -1' : spellCard.name);
+                burstSlot('player', tSlot, getDamageColor('player', false), 22, 'slash');
+                pushPopup('player', tSlot, mitigated ? '-1 DEF' : '-2 DEF', getDamageTone('player', false, mitigated), mitigated ? 'Casca -1' : spellCard.name);
               } else {
-                spellEffects.push('-2 Vida no Núcleo');
-                pushPopup('player', 'core', '-2 Vida', 'damage', spellCard.name);
+                triggerHpFlash('player');
+                burstSlot('player', 'core', getDamageColor('player'), 24, 'slash');
+                pushPopup('player', 'core', '-2 Vida', 'dmg_in', spellCard.name);
               }
             } else if (spellCard?.spellEffect === 'aoe_ember_1') {
               arcanaAudio.playDamage(false);
-              let cascaBlockedCount = 0;
               game.players.player.board.forEach((c, idx) => {
                 if (!c) return;
                 const td = CARD_MAP[c.cardId];
-                if (!linkedTargetCard) linkedTargetCard = td;
                 const mitigated = td?.talent === 'obsidian_shell' && !c.shellUsedThisTurn;
-                if (mitigated) {
-                  cascaBlockedCount += 1;
-                  linkedTargetCard = td;
-                  linkedTargetRole = 'Reação: Casca';
-                }
-                pushPopup('player', idx, mitigated ? '0' : '-1 DEF', mitigated ? 'shield' : 'damage', mitigated ? 'Casca bloqueou' : 'Chuva de Cinzas');
+                burstSlot('player', idx, getDamageColor('player', mitigated), 16, 'slash');
+                pushPopup('player', idx, mitigated ? '0' : '-1 DEF', getDamageTone('player', false, mitigated), mitigated ? 'Casca bloqueou' : 'Chuva de Cinzas');
               });
-              spellEffects.push('Dano em área (-1 DEF)');
-              if (cascaBlockedCount > 0) spellEffects.push('Reação: Casca Ancestral bloqueou');
             } else if (spellCard?.spellEffect === 'buff_attack_2' && action.targetSlot !== undefined) {
-              const allied = game.players.ai.board[action.targetSlot];
-              if (allied && allied.revealed) {
-                linkedTargetCard = CARD_MAP[allied.cardId];
-                linkedTargetRole = 'Fortalecida';
-              } else if (allied) {
-                showTargetCardBack = true;
-                linkedTargetRole = 'Oculta';
-              }
-              spellEffects.push('+2 ATQ neste turno');
+              burstSlot('ai', action.targetSlot, '#F4C86A', 20, 'spell');
               pushPopup('ai', action.targetSlot, '+2 ATQ', 'buff', 'Neste turno');
             } else if (spellCard?.spellEffect === 'heal_creature_3' && action.targetSlot !== undefined) {
-              const allied = game.players.ai.board[action.targetSlot];
-              if (allied && allied.revealed) {
-                linkedTargetCard = CARD_MAP[allied.cardId];
-                linkedTargetRole = 'Curada';
-              } else if (allied) {
-                showTargetCardBack = true;
-                linkedTargetRole = 'Oculta';
-              }
-              spellEffects.push('Restaura até 3 DEF');
-              pushPopup('ai', action.targetSlot, '+3 DEF', 'heal', 'Orvalho');
+              burstSlot('ai', action.targetSlot, getHealColor('ai'), 22, 'rise');
+              pushPopup('ai', action.targetSlot, '+3 DEF', getHealTone('ai'), 'Orvalho');
             } else if (spellCard?.spellEffect === 'tide_shield_2') {
-              const protectedSlot = game.players.ai.board.findIndex((c) => c !== null);
-              const protectedAlly = protectedSlot >= 0 ? game.players.ai.board[protectedSlot] : null;
-              if (protectedAlly && protectedAlly.revealed) {
-                linkedTargetCard = CARD_MAP[protectedAlly.cardId];
-                linkedTargetRole = '+1 DEF turno';
-              } else if (protectedAlly) {
-                showTargetCardBack = true;
-                linkedTargetRole = '+1 DEF (Oculta)';
-              }
-              spellEffects.push('+2 Vida Núcleo');
-              if (protectedAlly) spellEffects.push('+1 DEF temporário');
-              pushPopup('ai', 'core', '+2 Vida', 'heal', 'Muralha de Maré');
+              burstSlot('ai', 'core', getHealColor('ai'), 22, 'rise');
+              pushPopup('ai', 'core', '+2 Vida', getHealTone('ai'), 'Muralha de Maré');
             }
-            pushCallout({
-              tone: spellCard?.spellEffect === 'heal_creature_3' || spellCard?.spellEffect === 'tide_shield_2' ? 'heal' : 'spell',
-              card: spellCard,
-              cardRole: 'Magia',
-              targetCard: linkedTargetCard,
-              showTargetCardBack,
-              targetRole: linkedTargetRole,
-              effects: spellEffects.length > 0 ? spellEffects : undefined,
-              tag: 'Magia Inimiga',
-              title: linkedTargetCard
-                ? `${spellCard?.name ?? 'Magia'} → ${linkedTargetCard.name}`
-                : showTargetCardBack
-                  ? `${spellCard?.name ?? 'Magia'} → Carta Oculta`
-                  : (spellCard?.name ?? 'Magia'),
-              detail: safeLogText ?? spellCard?.description ?? 'Magia lançada.'
-            });
-            burstSlot('ai', action.targetSlot ?? 1, elColor, 26, 'spell');
+            if (spellCard?.spellEffect !== 'heal_creature_3' && spellCard?.spellEffect !== 'tide_shield_2') {
+              burstSlot('ai', action.targetSlot ?? 1, elColor, 18, 'spell');
+            }
             setFeedback(safeLogText ?? 'Adversário lançou magia.');
             setGame(res.state);
           };
@@ -1857,8 +1884,16 @@ export function ArenaView({
             });
           };
           arcanaAudio.playAttack(res.mod > 0);
-          if (attackerCard?.videoPath) {
-            triggerCutIn(attackerCard, 'ATAQUE', ELEMENTS[attackerCard.element].color, commitAttack);
+          if (attackerCard?.videoPath && prevAttacker) {
+            const meta = buildLocalAttackCutInMeta(
+              prevAttacker,
+              attackerCard,
+              game.players.player.board,
+              action.targetSlot,
+              res,
+              true
+            );
+            triggerCutIn(attackerCard, 'ATAQUE INIMIGO', ELEMENTS[attackerCard.element].color, commitAttack, meta);
           } else {
             commitAttack();
           }
@@ -1866,40 +1901,18 @@ export function ArenaView({
           setGame(endTurn(game));
         }
       } else if (action.type === 'discard') {
-        const discardedCard = CARD_MAP[game.players.ai.hand[action.handIndex]];
         const res = discardCardFromHand(game, 'ai', action.handIndex);
         if (res.ok) {
           arcanaAudio.playDragRelease();
-          pushCallout({
-            tone: 'relic',
-            card: discardedCard,
-            cardRole: 'Descartada',
-            effects: [`-${DISCARD_CARD_COST} Energia`, 'Liberou espaço na mão'],
-            tag: 'Descarte Inimigo',
-            title: `${opponentLabel} descartou uma carta`,
-            detail: res.state.log[0]?.text ?? 'Adversário descartou uma carta da mão.',
-            delta: `-${DISCARD_CARD_COST}⚡`
-          });
           setFeedback(res.state.log[0]?.text ?? 'Adversário descartou uma carta.');
           setGame(res.state);
         } else {
           setGame(endTurn(game));
         }
       } else if (action.type === 'swap') {
-        const swappedCard = CARD_MAP[game.players.ai.hand[action.handIndex]];
         const res = swapCardInHand(game, 'ai', action.handIndex);
         if (res.ok) {
           arcanaAudio.playFlip();
-          pushCallout({
-            tone: 'buff',
-            card: swappedCard,
-            cardRole: 'Trocada',
-            effects: [`-${SWAP_CARD_COST} Energia`, 'Comprou 1 nova carta'],
-            tag: 'Troca Inimiga',
-            title: `${opponentLabel} trocou uma carta`,
-            detail: res.state.log[0]?.text ?? 'Adversário trocou uma carta por outra do grimório.',
-            delta: `-${SWAP_CARD_COST}⚡`
-          });
           setFeedback(res.state.log[0]?.text ?? 'Adversário trocou uma carta.');
           setGame(res.state);
         } else {
@@ -1913,29 +1926,28 @@ export function ArenaView({
         setFeedback(`Turno ${next.turn} — Mão completada (${next.players.player.hand.length}/${next.targetHandSize}). Jogue e encerre o turno.`);
         setGame(next);
       }
-    }, Math.max(520, CALLOUT_READ_TIMING.actionCadenceMs + 240));
+    }, Math.max(760, CALLOUT_READ_TIMING.actionCadenceMs + 380));
 
     return () => {
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
     };
-  }, [isOnline, localDifficulty, game, paused, cutIn, choreoRunning, flyingCard, calloutBusy, pushPopup, pushCallout, runAttackChoreography, emitEvolveFeedback, triggerAnim, burstSlot, triggerZoomPulse, triggerHpFlash, triggerCutIn, playEndTurnHealFx]);
+  }, [isOnline, localDifficulty, game, paused, cutIn, choreoRunning, flyingCard, pushPopup, runAttackChoreography, emitEvolveFeedback, triggerAnim, burstSlot, triggerZoomPulse, triggerHpFlash, triggerCutIn, triggerEvolutionCutIn, playEndTurnHealFx]);
 
   // Auto-resolve ALL remaining player board actions in strict left-to-right order (slot 0 -> 1 -> 2) on Encerrar Turno (local mode)
   useEffect(() => {
-    if (isOnline || !autoResolving || paused || cutIn !== null || choreoRunning || flyingCard !== null || calloutBusy) return;
+    if (isOnline || !autoResolving || paused || cutIn !== null || choreoRunning || flyingCard !== null) return;
     if (game.status !== 'playing' || game.activeSide !== 'player') {
       setAutoResolving(false);
       return;
     }
 
     autoResolveTimerRef.current = window.setTimeout(() => {
-      if (cutInActiveRef.current || choreoBusyRef.current || calloutActiveRef.current) return;
+      if (cutInActiveRef.current || choreoBusyRef.current) return;
       const nextSlot = game.players.player.board.findIndex((c) => c !== null && !c.hasAttackedThisTurn);
       if (nextSlot >= 0) {
         const prevSnapshot = game;
-        const attackerCard = game.players.player.board[nextSlot]
-          ? CARD_MAP[game.players.player.board[nextSlot]!.cardId]
-          : undefined;
+        const attackerCreature = game.players.player.board[nextSlot];
+        const attackerCard = attackerCreature ? CARD_MAP[attackerCreature.cardId] : undefined;
         const res = resolveAttack(game, 'player', nextSlot);
         if (res.ok) {
           const commitAutoAttack = () => {
@@ -1948,8 +1960,16 @@ export function ArenaView({
             });
           };
           arcanaAudio.playAttack(res.mod > 0);
-          if (attackerCard?.videoPath) {
-            triggerCutIn(attackerCard, 'ATAQUE', ELEMENTS[attackerCard.element].color, commitAutoAttack);
+          if (attackerCard?.videoPath && attackerCreature) {
+            const meta = buildLocalAttackCutInMeta(
+              attackerCreature,
+              attackerCard,
+              game.players.ai.board,
+              undefined,
+              res,
+              false
+            );
+            triggerCutIn(attackerCard, 'ATAQUE', ELEMENTS[attackerCard.element].color, commitAutoAttack, meta);
           } else {
             commitAutoAttack();
           }
@@ -1965,12 +1985,12 @@ export function ArenaView({
       setAutoResolving(false);
       setFeedback(`Turno de ${opponentLabel}...`);
       setGame(next);
-    }, CALLOUT_READ_TIMING.actionCadenceMs);
+    }, Math.max(460, CALLOUT_READ_TIMING.actionCadenceMs + 120));
 
     return () => {
       if (autoResolveTimerRef.current) window.clearTimeout(autoResolveTimerRef.current);
     };
-  }, [isOnline, autoResolving, paused, cutIn, choreoRunning, flyingCard, calloutBusy, game, opponentLabel, runAttackChoreography, triggerCutIn, playEndTurnHealFx]);
+  }, [isOnline, autoResolving, paused, cutIn, choreoRunning, flyingCard, game, opponentLabel, runAttackChoreography, triggerCutIn, playEndTurnHealFx]);
 
   const canEvolveFromView = (c: FilteredBoardCreature | null): { allowed: boolean; reason?: string; options: CardDef[] } => {
     if (view.status !== 'playing' || !view.myTurn) {
@@ -1998,90 +2018,33 @@ export function ArenaView({
     if (res.ok) {
       const commitSpell = () => {
         if (card.spellEffect === 'cleanse_and_draw') {
-          burstSlot('player', 1, '#7FE0A1', 26, 'rise');
+          burstSlot('player', 1, '#5EE6A0', 26, 'rise');
           pushPopup('player', 1, '+2 CARTAS', 'buff', card.name);
-          pushCallout({
-            tone: 'buff',
-            card,
-            cardRole: 'Magia',
-            effects: ['Compra +2 cartas do grimório'],
-            tag: 'Compra',
-            title: card.name,
-            detail: 'Você comprou 2 cartas do grimório para ampliar opções de evolução e reação.',
-            delta: '+2 Cartas'
-          });
         } else if (card.spellEffect === 'tide_shield_2') {
-          burstSlot('player', 'core', '#89CDE2', 26, 'spell');
-          pushPopup('player', 'core', '+2 Vida', 'heal', card.name);
+          burstSlot('player', 'core', getHealColor('player'), 26, 'rise');
+          pushPopup('player', 'core', '+2 Vida', getHealTone('player'), card.name);
           const buffedSlot = game.players.player.board.findIndex((c) => c !== null);
-          const buffedCard = buffedSlot >= 0 ? CARD_MAP[game.players.player.board[buffedSlot]!.cardId] : undefined;
           if (buffedSlot >= 0) {
             pushPopup('player', buffedSlot, '+1 DEF', 'shield', 'Muralha (turno)');
           }
-          pushCallout({
-            tone: 'shield',
-            card,
-            cardRole: 'Magia',
-            targetCard: buffedCard,
-            targetRole: buffedCard ? '+1 DEF turno' : undefined,
-            effects: buffedCard
-              ? ['+2 Vida no Núcleo', '+1 DEF temporário neste turno']
-              : ['+2 Vida no Núcleo'],
-            tag: 'Proteção',
-            title: buffedCard ? `${card.name} → ${buffedCard.name}` : card.name,
-            detail: buffedCard
-              ? `Seu Núcleo recuperou +2 de Vida e ${buffedCard.name} ganhou +1 DEF até o fim do turno.`
-              : 'Seu Núcleo recuperou +2 de Vida.',
-            delta: '+2 Vida'
-          });
         } else {
           arcanaAudio.playDamage(false);
-          burstSlot('ai', 1, '#F2746B', 30, 'spell');
-          let hitCount = 0;
-          let revealedNames: string[] = [];
-          let reactCard: CardDef | undefined;
-          let anyBlocked = false;
           game.players.ai.board.forEach((enemy, eIdx) => {
             if (!enemy) return;
-            hitCount += 1;
             const ed = CARD_MAP[enemy.cardId];
             if (!enemy.revealed && ed) {
-              revealedNames.push(ed.name);
               triggerAnim(`ai-${eIdx}`, 'animate-flip-in', 520);
             }
-            if (!reactCard) reactCard = ed;
             const mitigated = ed?.talent === 'obsidian_shell' && !enemy.shellUsedThisTurn;
-            if (mitigated) {
-              anyBlocked = true;
-              reactCard = ed;
-            }
             const died = res.state.players.ai.board[eIdx] === null;
+            burstSlot('ai', eIdx, getDamageColor('ai', mitigated), died ? 28 : 18, 'spell');
             pushPopup(
               'ai',
               eIdx,
               mitigated ? '0 (Casca)' : died ? '-1 KO!' : '-1 DEF',
-              mitigated ? 'shield' : died ? 'destroy' : 'damage',
+              getDamageTone('ai', died, mitigated),
               mitigated ? 'Casca bloqueou' : !enemy.revealed ? 'Revelada!' : 'Chuva de Cinzas'
             );
-          });
-          pushCallout({
-            tone: 'spell',
-            card,
-            cardRole: 'Magia em Área',
-            targetCard: reactCard,
-            targetRole: anyBlocked ? 'Reação: Casca' : reactCard ? 'Atingida' : undefined,
-            effects: [
-              'Causa 1 de dano em cada inimiga (-1 DEF)',
-              ...(revealedNames.length > 0 ? [`Revelou: ${revealedNames.join(', ')}`] : []),
-              ...(anyBlocked ? ['Reação: Casca Ancestral bloqueou 1 dano'] : [])
-            ],
-            tag: 'Magia em Área',
-            title: card.name,
-            detail:
-              hitCount > 0
-                ? `Atingiu ${hitCount} criatura(s) inimiga(s) (-1 DEF)${revealedNames.length > 0 ? `, revelando ${revealedNames.join(', ')}` : ''}${anyBlocked ? '. Casca Ancestral bloqueou o dano no alvo protegido.' : '.'}`
-                : 'Nenhuma criatura inimiga em campo para atingir.',
-            delta: '-1 DEF'
           });
         }
         setFeedback(res.state.log[0]?.text ?? `${card.name} conjurada.`);
@@ -2192,16 +2155,6 @@ export function ArenaView({
       arcanaAudio.playDragRelease();
       triggerHaptic('tap');
       setSelectedHandIdx(null);
-      pushCallout({
-        tone: 'relic',
-        card,
-        cardRole: 'Descartada',
-        effects: [`-${DISCARD_CARD_COST} Energia`, 'Enviada ao descarte'],
-        tag: 'Descarte',
-        title: card.name,
-        detail: `${card.name} foi descartada para liberar espaço na sua mão no próximo turno.`,
-        delta: `-${DISCARD_CARD_COST}⚡`
-      });
       setFeedback(res.state.log[0]?.text ?? `${card.name} descartada.`);
       setGame(res.state);
     } else {
@@ -2226,24 +2179,9 @@ export function ArenaView({
     }
     const res = swapCardInHand(game, 'player', selectedHandIdx);
     if (res.ok) {
-      const drawnCard = res.drawnCardId ? CARD_MAP[res.drawnCardId] : undefined;
       arcanaAudio.playFlip();
       triggerHaptic('tap');
       setSelectedHandIdx(null);
-      pushCallout({
-        tone: 'buff',
-        card,
-        cardRole: 'Trocada',
-        targetCard: drawnCard,
-        targetRole: drawnCard ? 'Nova Carta' : undefined,
-        effects: [`-${SWAP_CARD_COST} Energia`, drawnCard ? `Comprou ${drawnCard.name}` : 'Comprou 1 carta'],
-        tag: 'Troca de Carta',
-        title: drawnCard ? `${card.name} ⇄ ${drawnCard.name}` : `Troca: ${card.name}`,
-        detail: drawnCard
-          ? `Você descartou ${card.name} e comprou ${drawnCard.name} imediatamente.`
-          : `Você trocou ${card.name} por uma nova carta do grimório.`,
-        delta: `-${SWAP_CARD_COST}⚡`
-      });
       setFeedback(res.state.log[0]?.text ?? `${card.name} trocada.`);
       setGame(res.state);
     } else {
@@ -2272,16 +2210,6 @@ export function ArenaView({
             triggerAnim(`player-${slot}`, 'animate-flip-in', 540);
             burstSlot('player', slot, elColor, 26, 'burst');
             pushPopup('player', slot, `${card.attack}/${card.defense}`, 'summon', 'Invocada');
-            pushCallout({
-              tone: 'summon',
-              card,
-              cardRole: 'Invocada',
-              effects: card.talentName ? [`Passiva: ${card.talentName}`] : undefined,
-              tag: 'Invocação',
-              title: card.name,
-              detail: card.talentName ? `${card.talentName}: ${card.talentText}` : card.description,
-              delta: `Pos. ${slot + 1}`
-            });
             setFeedback(res.state.log[0]?.text ?? 'Criatura invocada!');
             setGame(res.state);
           };
@@ -2301,8 +2229,6 @@ export function ArenaView({
           setSelectedHandIdx(null);
           return;
         }
-        const targetCreature = game.players.player.board[slot];
-        const targetCard = targetCreature ? CARD_MAP[targetCreature.cardId] : undefined;
         const res = equipRelic(game, 'player', selectedHandIdx, slot);
         if (res.ok) {
           const relicDelta = getRelicEffectSummary(card);
@@ -2310,18 +2236,6 @@ export function ArenaView({
             triggerAnim(`player-${slot}`, 'animate-zoom-pulse', 440);
             burstSlot('player', slot, '#E7B75F', 24, 'rise');
             pushPopup('player', slot, relicDelta, 'relic', card.name);
-            pushCallout({
-              tone: 'relic',
-              card,
-              cardRole: 'Relíquia',
-              targetCard,
-              targetRole: 'Equipada',
-              effects: [relicDelta, 'Mantida ao evoluir'],
-              tag: 'Relíquia',
-              title: `${card.name} → ${targetCard?.name ?? 'Aliada'}`,
-              detail: `${card.description} Aplicado em ${targetCard?.name ?? 'aliada'} (Pos. ${slot + 1}).`,
-              delta: relicDelta
-            });
             setFeedback(res.state.log[0]?.text ?? 'Relíquia equipada.');
             setGame(res.state);
           };
@@ -2342,42 +2256,17 @@ export function ArenaView({
           return;
         }
         const prevTarget = game.players.player.board[slot];
-        const targetCard = prevTarget ? CARD_MAP[prevTarget.cardId] : undefined;
         const res = castSpell(game, 'player', selectedHandIdx, 'player', slot);
         if (res.ok) {
           const isHeal = card.spellEffect === 'heal_creature_3';
           const healedAmount = prevTarget ? Math.min(3, prevTarget.damageTaken) : 0;
           const commitSpell = () => {
             if (isHeal) {
-              burstSlot('player', slot, '#7FE0A1', 26, 'rise');
-              pushPopup('player', slot, `+${healedAmount} DEF`, 'heal', card.name);
-              pushCallout({
-                tone: 'heal',
-                card,
-                cardRole: 'Magia',
-                targetCard,
-                targetRole: 'Curada',
-                effects: [`Recupera até 3 de DEF (+${healedAmount} agora)`],
-                tag: 'Recuperação de DEF',
-                title: `${card.name} → ${targetCard?.name ?? 'Aliada'}`,
-                detail: `${targetCard?.name ?? 'Aliada'} recuperou ${healedAmount} de Defesa (sem ultrapassar a DEF máxima).`,
-                delta: `+${healedAmount} DEF`
-              });
+              burstSlot('player', slot, getHealColor('player'), 26, 'rise');
+              pushPopup('player', slot, `+${healedAmount} DEF`, getHealTone('player'), card.name);
             } else {
               burstSlot('player', slot, '#F4C86A', 24, 'spell');
               pushPopup('player', slot, '+2 ATQ', 'buff', 'Temporário (turno)');
-              pushCallout({
-                tone: 'buff',
-                card,
-                cardRole: 'Magia',
-                targetCard,
-                targetRole: 'Fortalecida',
-                effects: ['+2 ATQ até o fim do turno'],
-                tag: 'Fortalecimento',
-                title: `${card.name} → ${targetCard?.name ?? 'Aliada'}`,
-                detail: `${targetCard?.name ?? 'Aliada'} recebeu +2 ATQ temporário até o fim deste turno.`,
-                delta: '+2 ATQ'
-              });
             }
             triggerAnim(`player-${slot}`, 'animate-zoom-pulse', 440);
             setFeedback(res.state.log[0]?.text ?? 'Magia aplicada.');
@@ -2434,8 +2323,17 @@ export function ArenaView({
           });
         };
         arcanaAudio.playAttack(res.mod > 0);
-        if (atkCard?.videoPath) {
-          triggerCutIn(atkCard, 'ATAQUE', ELEMENTS[atkCard.element].color, commitAttack);
+        const atkCreature = prevSnapshot.players.player.board[slot];
+        if (atkCard?.videoPath && atkCreature) {
+          const meta = buildLocalAttackCutInMeta(
+            atkCreature,
+            atkCard,
+            prevSnapshot.players.ai.board,
+            undefined,
+            res,
+            false
+          );
+          triggerCutIn(atkCard, 'ATAQUE', ELEMENTS[atkCard.element].color, commitAttack, meta);
         } else {
           commitAttack();
         }
@@ -2470,8 +2368,17 @@ export function ArenaView({
           });
         };
         arcanaAudio.playAttack(res.mod > 0);
-        if (atkCard?.videoPath) {
-          triggerCutIn(atkCard, 'ATAQUE', ELEMENTS[atkCard.element].color, commitAttack);
+        const atkCreature = prevSnapshot.players.player.board[slot];
+        if (atkCard?.videoPath && atkCreature) {
+          const meta = buildLocalAttackCutInMeta(
+            atkCreature,
+            atkCard,
+            prevSnapshot.players.ai.board,
+            undefined,
+            res,
+            false
+          );
+          triggerCutIn(atkCard, 'ATAQUE', ELEMENTS[atkCard.element].color, commitAttack, meta);
         } else {
           commitAttack();
         }
@@ -2516,18 +2423,8 @@ export function ArenaView({
           const commitSpell = () => {
             arcanaAudio.playDamage(true);
             triggerHpFlash('ai');
-            burstSlot('ai', 'core', '#F2746B', 26, 'slash');
-            pushPopup('ai', 'core', '-2 Vida', 'damage', card.name);
-            pushCallout({
-              tone: 'spell',
-              card,
-              cardRole: 'Magia Direta',
-              effects: ['-2 na Vida do Núcleo inimigo'],
-              tag: 'Magia Direta',
-              title: `${card.name} → Núcleo Inimigo`,
-              detail: 'Campo adversário vazio: atingiu a Vida do Núcleo adversário diretamente.',
-              delta: '-2 Vida'
-            });
+            burstSlot('ai', 'core', getDamageColor('ai'), 26, 'slash');
+            pushPopup('ai', 'core', '-2 Vida', 'dmg_out', card.name);
             setFeedback(res.state.log[0]?.text ?? 'Lança de Brasa atingiu o Núcleo adversário.');
             setGame(res.state);
           };
@@ -2566,44 +2463,18 @@ export function ArenaView({
             if (hadEnemyCreature) {
               if (wasHiddenEnemy) arcanaAudio.playFlip();
               triggerAnim(`ai-${slot}`, wasHiddenEnemy ? 'animate-flip-in' : 'animate-hit', wasHiddenEnemy ? 520 : 300);
-              burstSlot('ai', slot, '#F2746B', 28, 'slash');
+              burstSlot('ai', slot, getDamageColor('ai', false), died ? 30 : 24, 'slash');
               pushPopup(
                 'ai',
                 slot,
                 died ? `-${dmgDealt} KO!` : `-${dmgDealt} DEF`,
-                died ? 'destroy' : mitigated ? 'shield' : 'damage',
+                getDamageTone('ai', died, false),
                 wasHiddenEnemy ? 'Revelada!' : mitigated ? 'Casca -1' : card.name
               );
-              pushCallout({
-                tone: died ? 'destroy' : 'spell',
-                card,
-                cardRole: 'Magia',
-                targetCard: targetDef,
-                targetRole: mitigated ? 'Reação: Casca' : died ? 'Abatida' : 'Alvo',
-                effects: [
-                  ...(wasHiddenEnemy && targetDef ? [`${targetDef.name} revelada!`] : []),
-                  'Causa 2 de dano direto (-2 DEF)',
-                  ...(mitigated ? ['Reação: Casca Ancestral (-1 dano)'] : [])
-                ],
-                tag: 'Magia Direta',
-                title: `${card.name} → ${targetDef?.name ?? 'Alvo'}`,
-                detail: `${targetDef?.name ?? 'Alvo'} ${wasHiddenEnemy ? 'foi revelada e ' : ''}perdeu ${dmgDealt} de DEF${mitigated ? ' (Casca Ancestral bloqueou 1)' : ''}${died ? ' — derrotada!' : ''}.`,
-                delta: `-${dmgDealt} DEF`
-              });
             } else {
               triggerHpFlash('ai');
-              burstSlot('ai', 'core', '#F2746B', 26, 'slash');
-              pushPopup('ai', 'core', '-2 Vida', 'damage', card.name);
-              pushCallout({
-                tone: 'spell',
-                card,
-                cardRole: 'Magia Direta',
-                effects: ['-2 na Vida do Núcleo inimigo'],
-                tag: 'Magia Direta',
-                title: `${card.name} → Núcleo Inimigo`,
-                detail: 'Atingiu a Vida do Núcleo adversário diretamente.',
-                delta: '-2 Vida'
-              });
+              burstSlot('ai', 'core', getDamageColor('ai'), 26, 'slash');
+              pushPopup('ai', 'core', '-2 Vida', 'dmg_out', card.name);
             }
             setFeedback(res.state.log[0]?.text ?? 'Lança de Brasa atingiu o alvo.');
             setGame(res.state);
@@ -2651,20 +2522,40 @@ export function ArenaView({
       setEvolveSlot(null);
       return;
     }
-    const prevCreature = game.players.player.board[evolveSlot];
+    const slot = evolveSlot;
+    const prevCreature = game.players.player.board[slot];
     const prevCard = prevCreature ? CARD_MAP[prevCreature.cardId] : undefined;
-    const res = evolveCreature(game, 'player', evolveSlot, targetCardId);
+    const res = evolveCreature(game, 'player', slot, targetCardId);
     if (res.ok) {
       const evoCard = CARD_MAP[targetCardId];
+      const nextCreature = res.state.players.player.board[slot];
+      const commitPlayerEvolve = () => {
+        triggerAnim(`player-${slot}`, 'animate-evolve', 660);
+        triggerZoomPulse();
+        burstSlot('player', slot, '#F4C86A', 34, 'rise');
+        emitEvolveFeedback('player', slot, prevCard, evoCard, prevCreature?.damageTaken ?? 0);
+        setFeedback(res.state.log[0]?.text ?? 'Evolução concluída!');
+        setGame(res.state);
+      };
+      const evoSpec = resolveEvolutionVideo(prevCreature?.cardId, targetCardId, CARD_MAP);
+      setEvolveSlot(null);
       arcanaAudio.playEvolve();
       triggerHaptic('evolve');
-      triggerAnim(`player-${evolveSlot}`, 'animate-evolve', 660);
-      triggerZoomPulse();
-      burstSlot('player', evolveSlot, '#F4C86A', 34, 'rise');
-      emitEvolveFeedback('player', evolveSlot, prevCard, evoCard, prevCreature?.damageTaken ?? 0);
-      setFeedback(res.state.log[0]?.text ?? 'Evolução concluída!');
-      setGame(res.state);
-      setEvolveSlot(null);
+      if (evoSpec) {
+        const meta: CutInPreviewMeta = {
+          effectiveAttack: nextCreature ? getCreatureAttack(nextCreature) : evoCard?.attack,
+          currentDef: nextCreature ? getCreatureCurrentDef(nextCreature) : evoCard?.defense,
+          maxDef: nextCreature ? getCreatureMaxDef(nextCreature) : evoCard?.defense,
+          relicCount: nextCreature?.relics.length ?? 0,
+          isEvolved: true,
+          hasShieldReady: evoCard?.talent === 'obsidian_shell',
+          summaryText: `Est. ${'I'.repeat(evoCard?.stage ?? 2)}`,
+          summaryTone: 'heal_in'
+        };
+        triggerEvolutionCutIn(evoSpec, prevCard, false, meta, commitPlayerEvolve);
+      } else {
+        commitPlayerEvolve();
+      }
     } else {
       arcanaAudio.playError();
       setFeedback(res.error ?? 'Energia insuficiente para esta evolução.');
@@ -2908,14 +2799,26 @@ export function ArenaView({
           <button
             type="button"
             tabIndex={-1}
+            data-testid="btn-history"
             onClick={() => {
               arcanaAudio.playSelect();
               setShowLog((v) => !v);
             }}
-            aria-label="Alternar registro da partida"
-            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-white/12 bg-[#141A26] text-[#D8D1C3] hover:border-[#D4A359]/60"
+            aria-label="Abrir histórico de ações"
+            title="Histórico de ações da partida"
+            className={`relative flex h-9 sm:h-10 items-center justify-center gap-1.5 rounded-lg border px-2.5 sm:px-3 transition-colors ${
+              showLog
+                ? 'border-[#D4A359]/80 bg-[#1D1912] text-[#F4D38B]'
+                : 'border-white/12 bg-[#141A26] text-[#D8D1C3] hover:border-[#D4A359]/60'
+            }`}
           >
-            <ScrollText className="h-4 w-4" />
+            <ScrollText className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline text-xs font-medium whitespace-nowrap">Histórico</span>
+            {view.log.length > 0 && (
+              <span className="font-mono text-[10px] font-bold tabular-nums text-[#F4D38B]/90">
+                {Math.min(view.log.length, 99)}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -2963,7 +2866,7 @@ export function ArenaView({
       >
         {/* AI 3 Slots */}
         <div
-          className="grid w-full flex-1 min-h-0 max-h-[164px] sm:max-h-[216px] max-w-[520px] grid-cols-3 gap-1.5 sm:gap-6"
+          className="grid w-full flex-1 min-h-0 max-h-[164px] sm:max-h-[clamp(180px,26vh,240px)] lg:max-h-[clamp(210px,29.5vh,290px)] xl:max-h-[clamp(220px,30vh,300px)] max-w-[520px] sm:max-w-[660px] lg:max-w-[780px] xl:max-w-[840px] grid-cols-3 gap-1.5 sm:gap-5 lg:gap-7"
           data-testid="ai-board"
         >
           {[0, 1, 2].map((slot) => {
@@ -3050,7 +2953,7 @@ export function ArenaView({
                 {slotPopups.map((p) => (
                   <div
                     key={p.id}
-                    style={{ top: `${14 + p.stackIndex * 36}px` }}
+                    style={{ top: `${42 + p.stackIndex * 38}px` }}
                     className={`animate-popup-burst pointer-events-none absolute left-1/2 z-30 flex flex-col items-center rounded-lg border px-2 py-0.5 shadow-[0_8px_22px_rgba(0,0,0,0.72)] ${POPUP_TONE_CLASS[p.tone]}`}
                   >
                     <span className="font-mono text-xs sm:text-sm font-bold leading-none whitespace-nowrap">{p.badge}</span>
@@ -3091,7 +2994,7 @@ export function ArenaView({
 
         {/* Player 3 Slots */}
         <div
-          className="grid w-full flex-1 min-h-0 max-h-[164px] sm:max-h-[216px] max-w-[520px] grid-cols-3 gap-1.5 sm:gap-6"
+          className="grid w-full flex-1 min-h-0 max-h-[164px] sm:max-h-[clamp(180px,26vh,240px)] lg:max-h-[clamp(210px,29.5vh,290px)] xl:max-h-[clamp(220px,30vh,300px)] max-w-[520px] sm:max-w-[660px] lg:max-w-[780px] xl:max-w-[840px] grid-cols-3 gap-1.5 sm:gap-5 lg:gap-7"
           data-testid="player-board"
         >
           {[0, 1, 2].map((slot) => {
@@ -3111,7 +3014,7 @@ export function ArenaView({
             const opposing = ai.board[slot];
             const attackPreview =
               c && cardDef && !c.hasAttackedThisTurn && view.myTurn
-                ? getAttackPreview(c, opposing, ai.board)
+                ? getAttackPreview(c, opposing, ai.board, player.hand.length)
                 : null;
 
             const playerKey = `player-${slot}`;
@@ -3198,7 +3101,7 @@ export function ArenaView({
                 {slotPopups.map((p) => (
                   <div
                     key={p.id}
-                    style={{ top: `${14 + p.stackIndex * 36}px` }}
+                    style={{ top: `${42 + p.stackIndex * 38}px` }}
                     className={`animate-popup-burst pointer-events-none absolute left-1/2 z-30 flex flex-col items-center rounded-lg border px-2 py-0.5 shadow-[0_8px_22px_rgba(0,0,0,0.72)] ${POPUP_TONE_CLASS[p.tone]}`}
                   >
                     <span className="font-mono text-xs sm:text-sm font-bold leading-none whitespace-nowrap">{p.badge}</span>
@@ -3412,28 +3315,46 @@ export function ArenaView({
       {/* MATCH LOG DRAWER (Bottom sheet on mobile, right drawer on desktop) */}
       {showLog && (
         <div className="fixed inset-0 z-30 flex items-end sm:items-stretch sm:justify-end bg-black/50 sm:bg-transparent">
-          <aside className="w-full sm:w-80 max-h-[65dvh] sm:max-h-none sm:mt-[54px] rounded-t-3xl sm:rounded-none border-t sm:border-t-0 sm:border-l border-[#D4A359]/25 bg-[#0D111A]/98 p-4 flex flex-col pb-safe">
+          <aside
+            data-testid="history-drawer"
+            className="w-full sm:w-88 max-h-[68dvh] sm:max-h-none sm:mt-[54px] rounded-t-3xl sm:rounded-none border-t sm:border-t-0 sm:border-l border-[#D4A359]/25 bg-[#0D111A]/98 p-4 flex flex-col pb-safe"
+          >
             <div className="w-10 h-1.5 rounded-full bg-white/15 mx-auto mb-3 sm:hidden" />
             <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <h3 className="font-display text-sm font-semibold text-[#F3EFE6]">Registro da Partida</h3>
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[#F3EFE6]">Histórico de Ações</h3>
+                <p className="text-[10.5px] text-[#8E96A8]">{view.log.length} eventos registrados</p>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowLog(false)}
-                aria-label="Fechar registro"
+                aria-label="Fechar histórico"
                 className="flex h-10 w-10 items-center justify-center rounded-lg text-[#9BA3B4] hover:text-white"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
             <div className="mt-3 flex-1 overflow-y-auto space-y-2 pr-1 text-xs">
-              {view.log.map((ev) => (
-                <div key={ev.id} className="border-b border-white/6 pb-2 text-[#D5CEBF]">
-                  <span className="font-mono text-[10px] text-[#9BA3B4] mr-1.5">
-                    {ev.kind.toUpperCase()}
-                  </span>
-                  {ev.text}
-                </div>
-              ))}
+              {view.log.length === 0 ? (
+                <p className="py-6 text-center text-[#8E96A8]">Nenhuma ação registrada ainda.</p>
+              ) : (
+                view.log.map((ev) => {
+                  const tagMeta = LOG_KIND_META[ev.kind] ?? {
+                    label: ev.kind.toUpperCase(),
+                    colorClass: 'text-[#9BA3B4] border-white/15 bg-[#151A26]'
+                  };
+                  return (
+                    <div key={ev.id} className="flex items-start gap-2 border-b border-white/6 pb-2 text-[#D5CEBF]">
+                      <span
+                        className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wide leading-none mt-0.5 ${tagMeta.colorClass}`}
+                      >
+                        {tagMeta.label}
+                      </span>
+                      <span className="leading-snug">{ev.text}</span>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </aside>
         </div>
@@ -3674,72 +3595,15 @@ export function ArenaView({
           </div>
         </div>
       )}
-      {/* CINEMATIC CUT-IN OVERLAY (Widescreen Action Video or Card Zoom — tap to skip) */}
+      {/* CINEMATIC CUT-IN OVERLAY (Framed with live stats, effect icons & impact preview — tap to skip) */}
       {cutIn && (
-        <button
-          key={cutIn.id}
-          type="button"
-          onClick={finishCutIn}
-          aria-label={`Pular animação de ${cutIn.card.name}`}
-          className={`fixed inset-0 z-45 flex items-center justify-center bg-black/55 px-4 cursor-pointer transition-opacity duration-100 ${
-            cutIn.card.videoPath && !cutInReady ? 'opacity-0' : 'opacity-100'
-          }`}
-        >
-          {cutIn.card.videoPath ? (
-            <div className="flex w-full max-w-[380px] sm:max-w-[520px] flex-col items-center gap-2.5">
-              <span
-                className="font-display text-xs sm:text-sm font-bold tracking-[0.28em] uppercase drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]"
-                style={{ color: cutIn.color }}
-              >
-                {cutIn.label}
-              </span>
-              <div
-                className="relative w-full aspect-[4/3] overflow-hidden rounded-2xl border-2 bg-[#0B0E14]"
-                style={{
-                  borderColor: `${cutIn.color}B0`,
-                  boxShadow: `0 0 48px ${cutIn.color}66, 0 18px 40px rgba(0,0,0,0.75)`
-                }}
-              >
-                <CardArt
-                  key={cutIn.id}
-                  card={cutIn.card}
-                  className="h-full w-full"
-                  playVideo
-                  videoOnly
-                  playbackRate={speedCfg.playbackRate}
-                  onVideoReady={handleCutInVideoReady}
-                  onVideoEnd={finishCutIn}
-                />
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent px-4 py-3 text-center">
-                  <span className="font-display text-lg sm:text-xl font-bold text-[#F6F0E4] drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
-                    {cutIn.card.name}
-                  </span>
-                </div>
-              </div>
-              <span className="pointer-events-none fixed top-4 right-4 rounded-md border border-white/15 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-[#E6DFD2]/90 tracking-wide">
-                Toque para pular
-              </span>
-            </div>
-          ) : (
-            <div className="animate-cutin-zoom flex flex-col items-center gap-2">
-              <span
-                className="font-display text-xs sm:text-sm font-bold tracking-[0.28em] uppercase drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]"
-                style={{ color: cutIn.color }}
-              >
-                {cutIn.label}
-              </span>
-              <div
-                className="rounded-xl p-1"
-                style={{ boxShadow: `0 0 42px ${cutIn.color}66` }}
-              >
-                <CardView card={cutIn.card} size="hand" foil asElement="div" />
-              </div>
-              <span className="font-display text-base sm:text-lg font-bold text-[#F6F0E4] drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
-                {cutIn.card.name}
-              </span>
-            </div>
-          )}
-        </button>
+        <CutInCardOverlay
+          cutIn={cutIn}
+          ready={cutInReady}
+          playbackRate={cutIn.playbackRateOverride ?? speedCfg.playbackRate}
+          onVideoReady={handleCutInVideoReady}
+          onSkip={finishCutIn}
+        />
       )}
 
       {/* PHYSICAL IMPACT SHOCKWAVE RINGS */}
@@ -3792,12 +3656,18 @@ export function ArenaView({
               isEvolved={flyingCard.isEvolved}
               hasShieldReady={flyingCard.hasShieldReady}
             />
+            <span
+              className="pointer-events-none absolute -top-2.5 -right-2.5 z-10 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-extrabold tabular-nums text-[#F6F0E4] shadow-lg"
+              style={{
+                borderColor: flyingCard.accentColor,
+                backgroundColor: '#0D131F'
+              }}
+            >
+              ATQ {flyingCard.effectiveAttack}
+            </span>
           </div>
         </div>
       )}
-
-      {/* CENTERED HIGH-VISIBILITY ACTION & EFFECT INDICATOR */}
-      <ActionCalloutFeed callout={activeCallout} suppressed={cutIn !== null} />
 
       {/* IN-MATCH DECK / DISCARD / RULES MODAL */}
       {infoTab && (

@@ -10,6 +10,8 @@ interface CardArtProps {
   playVideo?: boolean;
   videoLoop?: boolean;
   videoOnly?: boolean;
+  videoPathOverride?: string;
+  videoCropTopOverride?: boolean;
   playbackRate?: number;
   onVideoReady?: () => void;
   onVideoEnd?: () => void;
@@ -17,7 +19,7 @@ interface CardArtProps {
 
 /**
  * Renderiza a pintura gerada (quando disponível) com suporte opcional a vídeo
- * de animação de ação em MP4, ou uma ilustração SVG autoral em camadas.
+ * de animação de ação ou evolução em MP4, ou uma ilustração SVG autoral em camadas.
  */
 export const CardArt = memo(function CardArt({
   card,
@@ -25,6 +27,8 @@ export const CardArt = memo(function CardArt({
   playVideo = false,
   videoLoop = false,
   videoOnly = false,
+  videoPathOverride,
+  videoCropTopOverride,
   playbackRate = 1,
   onVideoReady,
   onVideoEnd
@@ -36,10 +40,12 @@ export const CardArt = memo(function CardArt({
   const readyNotifiedRef = useRef(false);
   const el = ELEMENTS[card.element];
 
-  const showVideo = Boolean(playVideo && card.videoPath && !videoFailed);
+  const activeVideoPath = videoPathOverride ?? card.videoPath;
+  const activeCropTop = videoPathOverride !== undefined ? Boolean(videoCropTopOverride) : Boolean(card.videoCropTop);
+  const showVideo = Boolean(playVideo && activeVideoPath && !videoFailed);
   const resolvedImgSrc = card.imagePath ? resolveAssetUrl(card.imagePath) : undefined;
-  const resolvedVideoSrc = card.videoPath ? resolveAssetUrl(getPreloadedVideoSrc(card.videoPath)) : undefined;
-  const cropCls = card.videoCropTop ? 'origin-bottom scale-[1.16]' : '';
+  const resolvedVideoSrc = activeVideoPath ? resolveAssetUrl(getPreloadedVideoSrc(activeVideoPath)) : undefined;
+  const cropCls = activeCropTop ? 'origin-bottom scale-[1.16]' : '';
   const showStaticImg = Boolean(resolvedImgSrc && !imgFailed && (!videoOnly || !showVideo));
 
   const notifyReady = () => {
@@ -54,7 +60,7 @@ export const CardArt = memo(function CardArt({
     readyNotifiedRef.current = false;
     setVideoReady(false);
     setVideoFailed(false);
-  }, [card.id, card.videoPath, showVideo]);
+  }, [card.id, activeVideoPath, showVideo]);
 
   useEffect(() => {
     const v = videoRef.current;

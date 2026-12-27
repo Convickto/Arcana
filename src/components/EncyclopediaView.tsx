@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
-import { X, ZoomIn } from 'lucide-react';
+import { Play, Sparkles, X, ZoomIn } from 'lucide-react';
 import { CARD_CATALOG, CARD_MAP, type CardCategory, type CardDef } from '../data/cards';
-import { ELEMENTS, type ElementId } from '../data/elements';
+import { ELEMENT_ORDER, ELEMENTS, type ElementId } from '../data/elements';
+import { getLineageEvolutionVideos } from '../game/evolutionVideo';
 import { CardSpotlight } from './CardSpotlight';
 import { CardView } from './CardView';
+import { EvolutionVideoModal } from './EvolutionVideoModal';
 
 interface EncyclopediaViewProps {
   discoveredIds: string[];
@@ -15,6 +17,17 @@ export function EncyclopediaView({ discoveredIds, onUnlockAll }: EncyclopediaVie
   const [element, setElement] = useState<'all' | ElementId>('all');
   const [selected, setSelected] = useState<CardDef | null>(null);
   const [spotlight, setSpotlight] = useState<CardDef | null>(null);
+  const [evoModalIdx, setEvoModalIdx] = useState<number | null>(null);
+
+  const selectedLineageEvoVideos = useMemo(
+    () => (selected?.lineage ? getLineageEvolutionVideos(selected.lineage, CARD_MAP) : []),
+    [selected]
+  );
+
+  const selectedEvoIndex = useMemo(() => {
+    if (!selected || selectedLineageEvoVideos.length === 0) return -1;
+    return selectedLineageEvoVideos.findIndex((spec) => spec.toCard.id === selected.id);
+  }, [selected, selectedLineageEvoVideos]);
 
   const filtered = useMemo(
     () =>
@@ -28,21 +41,26 @@ export function EncyclopediaView({ discoveredIds, onUnlockAll }: EncyclopediaVie
 
   const discoveredSet = useMemo(() => new Set(discoveredIds), [discoveredIds]);
 
+  const totalCards = CARD_CATALOG.length;
+  const totalCreatures = useMemo(() => CARD_CATALOG.filter((c) => c.category === 'creature').length, []);
+  const totalSpells = useMemo(() => CARD_CATALOG.filter((c) => c.category === 'spell').length, []);
+  const totalRelics = useMemo(() => CARD_CATALOG.filter((c) => c.category === 'relic').length, []);
+
   return (
     <div className="mx-auto max-w-[1160px] px-4 sm:px-6 py-8 sm:py-10 space-y-6 sm:space-y-8">
       <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/10 pb-6">
         <div>
-          <p className="text-xs font-medium tracking-wider text-[#D4A359]">Conjunto Inicial · 30 Cartas</p>
+          <p className="text-xs font-medium tracking-wider text-[#D4A359]">Coleção Completa · {totalCards} Cartas · 6 Elementos</p>
           <h1 className="mt-2 font-display text-3xl sm:text-4xl font-bold text-[#F6F0E4]">
             Enciclopédia de Arcanos
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-[#C4BDB0]">
             Descobertas registradas durante seus duelos na Arena:{' '}
-            <span className="font-mono text-[#F4D38B] tabular-nums">{discoveredIds.length}/30</span>.
+            <span className="font-mono text-[#F4D38B] tabular-nums">{discoveredIds.length}/{totalCards}</span>.
             {' '}As evoluções desconhecidas mostram apenas sua existência até serem ativadas em combate.
           </p>
         </div>
-        {discoveredIds.length < 30 && (
+        {discoveredIds.length < totalCards && (
           <button
             type="button"
             onClick={onUnlockAll}
@@ -57,10 +75,10 @@ export function EncyclopediaView({ discoveredIds, onUnlockAll }: EncyclopediaVie
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="grid grid-cols-4 sm:flex items-center gap-1 rounded-lg bg-[#141A26] p-1 border border-white/8">
           {([
-            { id: 'all', short: 'Todas', label: 'Todas (30)' },
-            { id: 'creature', short: 'Criaturas', label: 'Criaturas (18)' },
-            { id: 'spell', short: 'Magias', label: 'Magias (6)' },
-            { id: 'relic', short: 'Relíquias', label: 'Relíquias (6)' }
+            { id: 'all', short: 'Todas', label: `Todas (${totalCards})` },
+            { id: 'creature', short: 'Criaturas', label: `Criaturas (${totalCreatures})` },
+            { id: 'spell', short: 'Magias', label: `Magias (${totalSpells})` },
+            { id: 'relic', short: 'Relíquias', label: `Relíquias (${totalRelics})` }
           ] as const).map((tab) => (
             <button
               key={tab.id}
@@ -77,7 +95,7 @@ export function EncyclopediaView({ discoveredIds, onUnlockAll }: EncyclopediaVie
         </div>
 
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-lg bg-[#141A26] p-1 border border-white/8">
-          {(['all', 'fire', 'water', 'earth', 'arcane'] as const).map((elId) => (
+          {(['all', ...ELEMENT_ORDER] as const).map((elId) => (
             <button
               key={elId}
               type="button"
@@ -149,14 +167,28 @@ export function EncyclopediaView({ discoveredIds, onUnlockAll }: EncyclopediaVie
                 <div key={selected.id} className="perspective-1000 animate-spotlight-flip w-full flex justify-center">
                   <CardView card={selected} size="detail" foil onClick={() => setSpotlight(selected)} />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSpotlight(selected)}
-                  className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#D4A359]/45 bg-[#182030] px-4 text-xs font-semibold text-[#F4D38B] hover:border-[#D4A359]"
-                >
-                  <ZoomIn className="h-4 w-4" />
-                  Close-up 3D
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSpotlight(selected)}
+                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#D4A359]/45 bg-[#182030] px-4 text-xs font-semibold text-[#F4D38B] hover:border-[#D4A359]"
+                  >
+                    <ZoomIn className="h-4 w-4" />
+                    Close-up 3D
+                  </button>
+                  {selectedLineageEvoVideos.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setEvoModalIdx(selectedEvoIndex >= 0 ? selectedEvoIndex : 0)}
+                      className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#9B78E8]/60 bg-[#201836] px-4 text-xs font-semibold text-[#DECFFF] hover:border-[#C2A8FF]"
+                    >
+                      <Sparkles className="h-4 w-4 text-[#F4C86A]" />
+                      {selectedEvoIndex >= 0
+                        ? 'Ver Evolução'
+                        : `Evoluções (${selectedLineageEvoVideos.length})`}
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="sm:col-span-7 space-y-4 text-sm pb-2">
                 <p className="leading-relaxed text-[#CFC8BB]">{selected.description}</p>
@@ -182,15 +214,28 @@ export function EncyclopediaView({ discoveredIds, onUnlockAll }: EncyclopediaVie
                       {selected.evolutions.map((id) => {
                         const evo = CARD_MAP[id];
                         if (!evo) return null;
+                        const evoVideoIdx = selectedLineageEvoVideos.findIndex((s) => s.toCard.id === evo.id);
                         return (
-                          <button
-                            key={id}
-                            type="button"
-                            onClick={() => setSelected(evo)}
-                            className="min-h-[40px] rounded-md border border-[#D4A359]/35 bg-[#161D2B] px-3 py-1.5 text-xs font-medium text-[#F3EFE6] hover:border-[#D4A359]"
-                          >
-                            {evo.name} (Est. {'I'.repeat(evo.stage ?? 2)} · Custo {evo.cost})
-                          </button>
+                          <div key={id} className="inline-flex items-stretch overflow-hidden rounded-md border border-[#D4A359]/35 bg-[#161D2B]">
+                            <button
+                              type="button"
+                              onClick={() => setSelected(evo)}
+                              className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-[#F3EFE6] hover:bg-white/5"
+                            >
+                              {evo.name} (Est. {'I'.repeat(evo.stage ?? 2)} · Custo {evo.cost})
+                            </button>
+                            {evoVideoIdx >= 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setEvoModalIdx(evoVideoIdx)}
+                                aria-label={`Assistir evolução para ${evo.name}`}
+                                title="Assistir animação de evolução"
+                                className="flex items-center justify-center border-l border-[#D4A359]/30 bg-[#241B0D] px-2.5 text-[#F4D38B] hover:bg-[#332612]"
+                              >
+                                <Play className="h-3.5 w-3.5 fill-current" />
+                              </button>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
@@ -219,6 +264,14 @@ export function EncyclopediaView({ discoveredIds, onUnlockAll }: EncyclopediaVie
           card={spotlight}
           label={spotlight.stage ? `Estágio ${'I'.repeat(spotlight.stage)}` : undefined}
           onClose={() => setSpotlight(null)}
+        />
+      )}
+
+      {evoModalIdx !== null && selectedLineageEvoVideos.length > 0 && (
+        <EvolutionVideoModal
+          specs={selectedLineageEvoVideos}
+          initialIndex={evoModalIdx}
+          onClose={() => setEvoModalIdx(null)}
         />
       )}
     </div>

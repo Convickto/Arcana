@@ -38,17 +38,17 @@ function deterministicRng() {
   };
 }
 
-test('card catalog matches GDD 0.1 exact count (18 creatures, 6 spells, 6 relics = 30)', () => {
+test('card catalog includes all 6 elemental lineages (54 creatures, 6 spells, 6 relics = 66)', () => {
   const creatures = CARD_CATALOG.filter((c) => c.category === 'creature');
   const stage1 = creatures.filter((c) => c.stage === 1);
   const evolved = creatures.filter((c) => (c.stage ?? 1) >= 2);
   const spells = CARD_CATALOG.filter((c) => c.category === 'spell');
   const relics = CARD_CATALOG.filter((c) => c.category === 'relic');
 
-  assert.equal(CARD_CATALOG.length, 30);
-  assert.equal(stage1.length, 6);
-  assert.equal(evolved.length, 12);
-  assert.equal(creatures.length, 18);
+  assert.equal(CARD_CATALOG.length, 66);
+  assert.equal(stage1.length, 18);
+  assert.equal(evolved.length, 36);
+  assert.equal(creatures.length, 54);
   assert.equal(spells.length, 6);
   assert.equal(relics.length, 6);
 });
@@ -896,4 +896,131 @@ test('resolveAllPendingAttacks executes ready attacks left-to-right and swapCard
   assert.ok(!oppViewEv.text.includes('Ignis'));
   assert.ok(oppViewEv.text.includes('carta oculta'));
 });
+
+test('zero-DEF creatures are purged before next-turn recovery or attacks, and evolution clamps damageTaken', () => {
+  // 1. Force a creature with tide_recovery (nympha_001) to 0 effective DEF and advance turn
+  let s = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const dyingNympha = makeTestCreature('nympha_001', 0, { revealed: true });
+  dyingNympha.damageTaken = dyingNympha.maxDef; // 0 effective DEF
+  dyingNympha.currentDef = 0;
+  s.players.ai.board = [dyingNympha, null, null];
+  s.activeSide = 'player';
+
+  const afterPass = endTurn(s);
+  assert.equal(afterPass.players.ai.board[0], null, '0-DEF creature must be removed instead of triggering Maré Serena');
+  assert.equal(
+    afterPass.log.some((ev) => ev.kind === 'heal' && ev.text.includes('Maré Serena')),
+    false,
+    'Dead creature must never emit tide_recovery heal'
+  );
+
+  // 2. Evolution clamps damageTaken so currentDef >= 1 and damageTaken stays synchronized with maxDef
+  let evState = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const woundedBase = makeTestCreature('nympha_001', 0, { revealed: true });
+  woundedBase.turnsOnBoard = 2;
+  woundedBase.damageTaken = 12; // simulate desynced high damageTaken
+  woundedBase.currentDef = 1;
+  evState.players.player.board = [woundedBase, null, null];
+  evState.players.player.energy = 6;
+  const evoTargetId = CARD_MAP.nympha_001.evolutions![0];
+  const evoRes = evolveCreature(evState, 'player', 0, evoTargetId);
+  assert.equal(evoRes.ok, true);
+  const evolved = evoRes.state.players.player.board[0]!;
+  assert.equal(getCreatureCurrentDef(evolved), 1);
+  assert.equal(evolved.currentDef, 1);
+  assert.ok(evolved.damageTaken <= getCreatureMaxDef(evolved) - 1);
+});
+
+test('stone_thorns retaliates 1 damage unless attacker has wind_pierce; wind_pierce ignores obsidian_shell too', () => {
+  // 1. Standard attacker (ignis_001) hitting terra_005 (stone_thorns) takes 1 retaliation damage
+  let s = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const ignis = makeTestCreature('ignis_001', 0, { revealed: true });
+  const golem = makeTestCreature('terra_005', 0, { revealed: true }); // stone_thorns
+  s.players.player.board = [ignis, null, null];
+  s.players.ai.board = [golem, null, null];
+  s.activeSide = 'player';
+  s.phase = 'combat';
+
+  const resThorns = resolveAttack(s, 'player', 0, 0);
+  assert.equal(resThorns.ok, true);
+  assert.equal(resThorns.retaliation, 1);
+  assert.equal(resThorns.state.players.player.board[0]?.damageTaken, 1);
+
+  // 2. wind_pierce attacker (zephyr_001) ignores stone_thorns retaliation
+  let sWind = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const zephyr = makeTestCreature('zephyr_001', 0, { revealed: true }); // 2 ATK, wind_pierce, air
+  const golem2 = makeTestCreature('terra_005', 0, { revealed: true }); // stone_thorns, earth
+  sWind.players.player.board = [zephyr, null, null];
+  sWind.players.ai.board = [golem2, null, null];
+  sWind.activeSide = 'player';
+  sWind.phase = 'combat';
+
+  const resWindThorns = resolveAttack(sWind, 'player', 0, 0);
+  assert.equal(resWindThorns.ok, true);
+  assert.equal(resWindThorns.retaliation, 0);
+  assert.equal(resWindThorns.state.players.player.board[0]?.damageTaken, 0);
+
+  // 3. wind_pierce ignores obsidian_shell damage reduction
+  let sShell = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const zephyr2 = makeTestCreature('zephyr_001', 0, { revealed: true }); // 2 ATK, wind_pierce, air
+  const shellTarget = makeTestCreature('terra_001', 0, { revealed: true }); // obsidian_shell, earth
+  sShell.players.player.board = [zephyr2, null, null];
+  sShell.players.ai.board = [shellTarget, null, null];
+  sShell.activeSide = 'player';
+  sShell.phase = 'combat';
+
+  const resShell = resolveAttack(sShell, 'player', 0, 0);
+  assert.equal(resShell.ok, true);
+  // Raw air->earth mod is 0 or +1; either way, obsidian_shell must NOT subtract 1
+  const expectedRaw = Math.max(1, getCreatureAttack(zephyr2) + getElementalModifier('air', 'earth'));
+  assert.equal(resShell.damageDealt, expectedRaw);
+});
+
+test('grove_mend heals 1 DEF to the most wounded ally at start of owner turn', () => {
+  let s = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const sylva = makeTestCreature('sylva_001', 0, { revealed: true }); // grove_mend
+  const woundedAlly = makeTestCreature('terra_001', 1, { revealed: true }); // 4 DEF
+  woundedAlly.damageTaken = 2;
+  woundedAlly.currentDef = 2;
+  const lightAlly = makeTestCreature('ignis_001', 2, { revealed: true }); // 3 DEF
+  lightAlly.damageTaken = 1;
+  lightAlly.currentDef = 2;
+
+  s.players.ai.board = [sylva, woundedAlly, lightAlly];
+  s.activeSide = 'player';
+
+  const afterPass = endTurn(s);
+  assert.equal(afterPass.players.ai.board[1]?.damageTaken, 1, 'Most wounded ally should heal 1 DEF');
+  assert.equal(afterPass.players.ai.board[2]?.damageTaken, 1, 'Less wounded ally should stay untouched');
+  assert.ok(afterPass.log.some((ev) => ev.kind === 'heal' && ev.text.includes('Seiva Viva')));
+});
+
+test('arcane_resonance grants +1 ATK only while attacking with 4 or more cards in hand', () => {
+  // With 4 cards in hand -> +1 ATK
+  let sHigh = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const astris = makeTestCreature('astris_001', 0, { revealed: true }); // 2 ATK, arcane_resonance
+  sHigh.players.player.hand = ['ignis_001', 'terra_001', 'sylva_001', 'zephyr_001'];
+  sHigh.players.player.board = [astris, null, null];
+  sHigh.players.ai.board = [null, null, null];
+  sHigh.activeSide = 'player';
+  sHigh.phase = 'combat';
+
+  const resHigh = resolveAttack(sHigh, 'player', 0, 0);
+  assert.equal(resHigh.ok, true);
+  assert.equal(resHigh.damageDealt, 3); // 2 base + 1 resonance
+
+  // With 3 cards in hand -> no bonus
+  let sLow = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const astris2 = makeTestCreature('astris_001', 0, { revealed: true });
+  sLow.players.player.hand = ['ignis_001', 'terra_001', 'sylva_001'];
+  sLow.players.player.board = [astris2, null, null];
+  sLow.players.ai.board = [null, null, null];
+  sLow.activeSide = 'player';
+  sLow.phase = 'combat';
+
+  const resLow = resolveAttack(sLow, 'player', 0, 0);
+  assert.equal(resLow.ok, true);
+  assert.equal(resLow.damageDealt, 2); // 2 base only
+});
+
 

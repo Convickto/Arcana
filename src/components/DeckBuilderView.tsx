@@ -7,7 +7,7 @@ import {
   type CardCategory,
   type CardDef
 } from '../data/cards';
-import { ELEMENTS, type ElementId } from '../data/elements';
+import { ELEMENT_ORDER, ELEMENTS, type ElementId } from '../data/elements';
 import { CardSpotlight } from './CardSpotlight';
 import { CardView } from './CardView';
 
@@ -198,7 +198,7 @@ export function DeckBuilderView({
             </div>
 
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-lg bg-[#141A26] p-1 border border-white/8">
-              {(['all', 'fire', 'water', 'earth', 'arcane'] as const).map((elId) => (
+              {(['all', ...ELEMENT_ORDER] as const).map((elId) => (
                 <button
                   key={elId}
                   type="button"

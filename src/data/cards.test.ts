@@ -50,15 +50,73 @@ test('all 9 Nympha lineage cards have MP4 animation videoPath with videoCropTop 
   }
 });
 
-test('every card videoPath and imagePath pointing to /assets/aistudio exists in public/', () => {
+test('every card videoPath, evolutionVideoPath and imagePath pointing to /assets/aistudio or /assets/cards exists in public/', () => {
   for (const card of CARD_CATALOG) {
     if (card.videoPath?.startsWith('/assets/aistudio/')) {
       const diskPath = path.join(process.cwd(), 'public', card.videoPath);
       assert.ok(fs.existsSync(diskPath), `Missing video file for ${card.id}: ${diskPath}`);
     }
-    if (card.imagePath?.startsWith('/assets/aistudio/')) {
+    if (card.evolutionVideoPath?.startsWith('/assets/aistudio/')) {
+      const diskPath = path.join(process.cwd(), 'public', card.evolutionVideoPath);
+      assert.ok(fs.existsSync(diskPath), `Missing evolution video file for ${card.id}: ${diskPath}`);
+    }
+    if (card.imagePath?.startsWith('/assets/aistudio/') || card.imagePath?.startsWith('/assets/cards/')) {
       const diskPath = path.join(process.cwd(), 'public', card.imagePath);
       assert.ok(fs.existsSync(diskPath), `Missing image file for ${card.id}: ${diskPath}`);
     }
+  }
+});
+
+test('all 8 Astris evolution transitions (astris_001 -> astris_009) have MP4 evolutionVideoPath and crop enabled', () => {
+  const expectedPairs = [
+    ['astris_001', 'astris_002'],
+    ['astris_002', 'astris_003'],
+    ['astris_003', 'astris_004'],
+    ['astris_004', 'astris_005'],
+    ['astris_005', 'astris_006'],
+    ['astris_006', 'astris_007'],
+    ['astris_007', 'astris_008'],
+    ['astris_008', 'astris_009']
+  ] as const;
+  for (const [fromId, toId] of expectedPairs) {
+    const card = CARD_CATALOG.find((c) => c.id === toId);
+    assert.ok(card, `Missing card ${toId}`);
+    assert.ok(card.evolutionVideoPath?.endsWith('.mp4'), `${toId} should have an .mp4 evolutionVideoPath`);
+    assert.equal(card.evolutionVideoFrom, fromId, `${toId} evolutionVideoFrom should be ${fromId}`);
+    assert.equal(card.evolutionVideoCropTop, true, `${toId} should crop top watermark`);
+  }
+});
+
+test('all 4 new elemental lineages (terra, zephyr, sylva, astris) have 9 complete cards each with valid evolution links', () => {
+  const byId = new Map(CARD_CATALOG.map((c) => [c.id, c]));
+  for (const [lineage, element] of [
+    ['terra', 'earth'],
+    ['zephyr', 'air'],
+    ['sylva', 'nature'],
+    ['astris', 'arcane']
+  ] as const) {
+    const cards = CARD_CATALOG.filter((c) => c.lineage === lineage);
+    assert.equal(cards.length, 9, `Expected 9 cards for lineage ${lineage}`);
+    assert.equal(cards.filter((c) => c.stage === 1).length, 3);
+    assert.equal(cards.filter((c) => c.stage === 2).length, 5);
+    assert.equal(cards.filter((c) => c.stage === 3).length, 1);
+    for (const card of cards) {
+      assert.equal(card.element, element, `${card.id} should belong to element ${element}`);
+      for (const evoId of card.evolutions ?? []) {
+        assert.ok(byId.has(evoId), `${card.id} references missing evolution ${evoId}`);
+      }
+      if (card.evolvesFrom) {
+        assert.ok(byId.has(card.evolvesFrom), `${card.id} references missing evolvesFrom ${card.evolvesFrom}`);
+      }
+    }
+  }
+});
+
+test('all 4 new lineages (astris, sylva, terra, zephyr) each have 9 unique imagePath artwork files', () => {
+  for (const lineage of ['astris', 'sylva', 'terra', 'zephyr'] as const) {
+    const cards = CARD_CATALOG.filter((c) => c.lineage === lineage);
+    assert.equal(cards.length, 9, `Expected 9 ${lineage} cards`);
+    const paths = new Set(cards.map((c) => c.imagePath));
+    assert.equal(paths.size, 9, `Expected 9 unique ${lineage} image paths, got ${paths.size}`);
   }
 });

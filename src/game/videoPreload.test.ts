@@ -23,6 +23,17 @@ test('collectMatchVideoPaths deduplicates and prioritizes board cards before han
   ]);
 });
 
+test('collectMatchVideoPaths includes unique evolution transition MP4s for revealed board creatures', () => {
+  const paths = collectMatchVideoPaths(['astris_001', 'astris_005'], ['ignis_001'], CARD_MAP);
+  assert.deepEqual(paths, [
+    CARD_MAP.ignis_001.videoPath,
+    CARD_MAP.astris_002.evolutionVideoPath,
+    CARD_MAP.astris_003.evolutionVideoPath,
+    CARD_MAP.astris_004.evolutionVideoPath,
+    CARD_MAP.astris_006.evolutionVideoPath
+  ]);
+});
+
 test('getPreloadedVideoSrc falls back cleanly to original path when not yet cached', () => {
   __resetVideoPreloadCacheForTest();
   const vp = CARD_MAP.ignis_002.videoPath!;

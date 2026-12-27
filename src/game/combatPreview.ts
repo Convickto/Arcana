@@ -167,11 +167,14 @@ export function resolvePrimaryTargetSlot<T>(
 export function getAttackPreview(
   attacker: FilteredBoardCreature,
   defender: FilteredBoardCreature | null,
-  allEnemyBoard?: (FilteredBoardCreature | null)[]
+  allEnemyBoard?: (FilteredBoardCreature | null)[],
+  attackerHandCount = 0
 ): AttackPreview {
   const atkDef = CARD_MAP[attacker.cardId];
   const atkTotal = getEffectiveAtk(attacker);
   const triggers: PreviewTrigger[] = [];
+  const hasArcaneResonance = atkDef?.talent === 'arcane_resonance' && attackerHandCount >= 4;
+  const ignoreShield = atkDef?.talent === 'wind_pierce';
 
   let resolvedDefender = defender;
   if (!resolvedDefender && allEnemyBoard) {
@@ -190,6 +193,10 @@ export function getAttackPreview(
     if (atkDef?.talent === 'solar_surge') {
       dmg += 1;
       triggers.push({ label: 'Pulso Solar', delta: '+1 Núcleo', tone: 'splash' });
+    }
+    if (hasArcaneResonance) {
+      dmg += 1;
+      triggers.push({ label: 'Ressonância Arcana', delta: '+1 ATQ', tone: 'buff' });
     }
     dmg = Math.max(1, dmg);
     const shortLabel = `⚔ ${dmg} Núcleo`;
@@ -243,11 +250,11 @@ export function getAttackPreview(
           const nextDef = CARD_MAP[nextEnemy.cardId];
           const nextName = nextDef?.name ?? 'Alvo';
           const nextMod = nextDef ? getElementalModifier(atkDef.element, nextDef.element) : 0;
-          let nextRawAtk = atkTotal + nextMod;
+          let nextRawAtk = atkTotal + nextMod + (hasArcaneResonance ? 1 : 0);
           if (atkDef.talent === 'ember_instinct' && nextEnemy.damageTaken > 0) nextRawAtk += 1;
           if (atkDef.talent === 'abyssal_strike' && nextEnemy.damageTaken === 0) nextRawAtk += 1;
           nextRawAtk = computeSequentialHitRawDamage(atkDef.stage, Math.max(1, nextRawAtk));
-          const nextShellReady = nextDef?.talent === 'obsidian_shell' && !nextEnemy.shellUsedThisTurn;
+          const nextShellReady = !ignoreShield && nextDef?.talent === 'obsidian_shell' && !nextEnemy.shellUsedThisTurn;
           const mitigated = nextShellReady ? Math.min(1, nextRawAtk) : 0;
           const dealt = Math.max(0, nextRawAtk - mitigated);
           chainHits.push({
@@ -322,18 +329,37 @@ export function getAttackPreview(
     triggers.push({ label: 'Farpas Abissais', delta: '+1 vs intacto', tone: 'buff' });
   }
 
+  if (hasArcaneResonance) {
+    rawAtk += 1;
+    triggers.push({ label: 'Ressonância Arcana', delta: '+1 ATQ (4+ mão)', tone: 'buff' });
+  }
+
   rawAtk = Math.max(1, rawAtk);
   let defenderMitigated = 0;
   let outgoing = rawAtk;
   if (defDef.talent === 'obsidian_shell' && !resolvedDefender.shellUsedThisTurn) {
-    defenderMitigated = Math.min(1, outgoing);
-    outgoing = Math.max(0, outgoing - 1);
-    triggers.push({ label: 'Casca Ancestral (alvo)', delta: '-1 dano', tone: 'shield' });
+    if (ignoreShield) {
+      triggers.push({ label: 'Lâmina Eólica', delta: 'Ignora Casca', tone: 'buff' });
+    } else {
+      defenderMitigated = Math.min(1, outgoing);
+      outgoing = Math.max(0, outgoing - 1);
+      triggers.push({ label: 'Casca Ancestral (alvo)', delta: '-1 dano', tone: 'shield' });
+    }
   }
 
-  // No retaliation: attacker takes zero damage from defenders on its own turn
-  const attackerMitigated = 0;
-  const retaliation = 0;
+  let attackerMitigated = 0;
+  let retaliation = 0;
+  if (defDef.talent === 'stone_thorns') {
+    if (ignoreShield) {
+      triggers.push({ label: 'Lâmina Eólica', delta: 'Ignora Espinhos', tone: 'buff' });
+    } else if (atkDef.talent === 'obsidian_shell' && !attacker.shellUsedThisTurn) {
+      attackerMitigated = 1;
+      triggers.push({ label: 'Espinhos de Rocha', delta: 'Absorvido', tone: 'shield' });
+    } else {
+      retaliation = 1;
+      triggers.push({ label: 'Espinhos de Rocha', delta: '-1 retal.', tone: 'damage' });
+    }
+  }
 
   const coreSplash = atkDef.talent === 'solar_surge' ? 1 : 0;
   if (coreSplash > 0) {
@@ -341,7 +367,7 @@ export function getAttackPreview(
   }
 
   const defenderKilled = outgoing >= resolvedDefender.currentDef;
-  const attackerKilled = false;
+  const attackerKilled = retaliation >= attacker.currentDef;
 
   // Cyclic Ataque em sequência (mirrors engine.ts resolveAttack identically)
   const chainHits: ChainHit[] = [];
@@ -367,12 +393,12 @@ export function getAttackPreview(
       const nextDef = CARD_MAP[nextEnemy.cardId];
       const nextName = nextDef?.name ?? 'Alvo';
       const nextMod = nextDef ? getElementalModifier(atkDef.element, nextDef.element) : 0;
-      let nextRawAtk = atkTotal + nextMod;
+      let nextRawAtk = atkTotal + nextMod + (hasArcaneResonance ? 1 : 0);
       if (atkDef.talent === 'ember_instinct' && nextEnemy.damageTaken > 0) nextRawAtk += 1;
       if (atkDef.talent === 'abyssal_strike' && nextEnemy.damageTaken === 0) nextRawAtk += 1;
       nextRawAtk = computeSequentialHitRawDamage(atkDef.stage, Math.max(1, nextRawAtk));
 
-      const nextShellReady = nextDef?.talent === 'obsidian_shell' && !nextEnemy.shellUsedThisTurn;
+      const nextShellReady = !ignoreShield && nextDef?.talent === 'obsidian_shell' && !nextEnemy.shellUsedThisTurn;
       const mitigated = nextShellReady ? Math.min(1, nextRawAtk) : 0;
       const dealt = Math.max(0, nextRawAtk - mitigated);
       const killedNext = dealt >= nextEnemy.currentDef;
@@ -627,6 +653,14 @@ export function describeCreatureStatuses(
       : 'DEF cheia — cura 1 automaticamente ao se ferir.';
   } else if (def?.talent === 'cinder_fury') {
     talentNote = 'Ao abater uma criatura, ganha +1 ATQ permanente.';
+  } else if (def?.talent === 'stone_thorns') {
+    talentNote = 'Causa 1 de retaliação ao ser atingida frontalmente (ignorado por Lâmina Eólica).';
+  } else if (def?.talent === 'wind_pierce') {
+    talentNote = 'Sempre ativo: ignora Casca Ancestral e Espinhos de Rocha ao atacar.';
+  } else if (def?.talent === 'grove_mend') {
+    talentNote = 'Cura 1 DEF da criatura aliada mais ferida no início do seu turno.';
+  } else if (def?.talent === 'arcane_resonance') {
+    talentNote = 'Ganha +1 ATQ ao atacar enquanto houver 4 ou mais cartas na mão.';
   }
 
   return {

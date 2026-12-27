@@ -222,3 +222,23 @@ test('buildAttackSequence tags hidden attacker and hidden defender reveal effect
   assert.ok(steps[0].effects.some((e) => e.includes('revelada!')));
 });
 
+test('buildContinuousFlightTimeline holds on each impact before dashing to the next target', () => {
+  const source = { left: 200, top: 500, width: 140, height: 180 };
+  const targets = [
+    { rect: { left: 200, top: 150, width: 140, height: 180 }, stopRatio: 0.78, heavy: false },
+    { rect: { left: 420, top: 150, width: 140, height: 180 }, stopRatio: 0.78, heavy: true }
+  ];
+
+  for (const speed of ['normal', 'rapido'] as const) {
+    const timing = getChoreographyTiming(speed);
+    const tl = buildContinuousFlightTimeline(source, targets, speed);
+    assert.equal(tl.impactTimesMs.length, 2);
+    const gapMs = tl.impactTimesMs[1] - tl.impactTimesMs[0];
+    const minExpectedGap = timing.chainPauseMs + timing.reboundMs + timing.dashMs - 5;
+    assert.ok(
+      gapMs >= minExpectedGap,
+      `Expected ${speed} gap ${gapMs}ms >= ${minExpectedGap}ms so player can read each hit`
+    );
+  }
+});
+

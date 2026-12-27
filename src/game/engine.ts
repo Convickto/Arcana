@@ -634,7 +634,9 @@ export function evolveCreature(
   creature.cardId = target.id;
   creature.baseAttack = target.attack ?? creature.baseAttack;
   creature.maxDef = target.defense ?? creature.maxDef;
-  creature.currentDef = Math.max(1, getCreatureCurrentDef(creature));
+  const maxAllowedDamage = Math.max(0, getCreatureMaxDef(creature) - 1);
+  creature.damageTaken = Math.min(creature.damageTaken, maxAllowedDamage);
+  creature.currentDef = getCreatureCurrentDef(creature);
   creature.evolvedThisTurn = true;
   creature.revealed = true;
   creature.evolutionHistory.push(target.id);
@@ -858,6 +860,7 @@ export function castSpell(
         text: `${card.name} atingiu todas as criaturas inimigas (-1 DEF).`
       });
       resolveDeaths(state, enemySide);
+      resolveDeaths(state, side);
       break;
     }
     case 'buff_attack_2': {
@@ -957,12 +960,18 @@ export function castSpell(
   return { state, ok: true };
 }
 
-function applyDamageToCreature(state: GameState, side: Side, slot: number, rawAmount: number): number {
+function applyDamageToCreature(
+  state: GameState,
+  side: Side,
+  slot: number,
+  rawAmount: number,
+  ignoreShield = false
+): number {
   const creature = state.players[side].board[slot];
   if (!creature || rawAmount <= 0) return 0;
   const def = CARD_MAP[creature.cardId];
   let amount = rawAmount;
-  if (def?.talent === 'obsidian_shell' && !creature.shellUsedThisTurn) {
+  if (!ignoreShield && def?.talent === 'obsidian_shell' && !creature.shellUsedThisTurn) {
     amount = Math.max(0, amount - 1);
     creature.shellUsedThisTurn = true;
   }
@@ -1139,11 +1148,16 @@ export function resolveAttack(
   let mod = 0;
   const chainHits: ChainHit[] = [];
 
+  const hasArcaneResonance =
+    attackerDef.talent === 'arcane_resonance' && state.players[side].hand.length >= 4;
+  const ignoreShield = attackerDef.talent === 'wind_pierce';
+
   if (!defender) {
     // Direct attack to Core when lane is open
     let dmg = getCreatureAttack(attacker);
     if (attackerDef.talent === 'blazing_tempo') dmg += 1;
     if (attackerDef.talent === 'solar_surge') dmg += 1;
+    if (hasArcaneResonance) dmg += 1;
     dmg = Math.max(1, dmg);
     enemy.coreHp = Math.max(0, enemy.coreHp - dmg);
     damageDealt = dmg;
@@ -1156,7 +1170,7 @@ export function resolveAttack(
       targetSide: enemySide,
       targetSlot: 'core',
       amount: dmg,
-      text: `${attackerDef.name} atacou o Núcleo diretamente (${dmg} dano).`
+      text: `${attackerDef.name} atacou o Núcleo diretamente (${dmg} dano${hasArcaneResonance ? ', Ressonância +1' : ''}).`
     });
     checkVictory(state);
   } else {
@@ -1176,17 +1190,23 @@ export function resolveAttack(
     let rawAtk = getCreatureAttack(attacker) + mod;
     if (attackerDef.talent === 'ember_instinct' && defender.damageTaken > 0) rawAtk += 1;
     if (attackerDef.talent === 'abyssal_strike' && defender.damageTaken === 0) rawAtk += 1;
+    if (hasArcaneResonance) rawAtk += 1;
     rawAtk = Math.max(1, rawAtk);
 
-    // No retaliation: attacker never takes damage from defenders on its own turn
+    // Retaliation only triggers against defenders with stone_thorns (bypassed by wind_pierce)
     retaliation = 0;
     const defenderHpBefore = getCreatureCurrentDef(defender);
-    damageDealt = applyDamageToCreature(state, enemySide, targetSlot, rawAtk);
+    damageDealt = applyDamageToCreature(state, enemySide, targetSlot, rawAtk, ignoreShield);
     if (side === 'player') {
       state.stats.playerDamageDealt += Math.min(damageDealt, defenderHpBefore);
     }
 
     const modText = mod > 0 ? ' (+1 vant.)' : mod < 0 ? ' (-1 resist.)' : '';
+    const extraNotes = [
+      hasArcaneResonance ? 'Ressonância +1' : '',
+      ignoreShield && defenderDef.talent === 'obsidian_shell' ? 'Lâmina Eólica ignorou Casca' : ''
+    ].filter(Boolean);
+    const extraSuffix = extraNotes.length > 0 ? ` [${extraNotes.join(', ')}]` : '';
     makeEvent(state, {
       kind: 'attack',
       side,
@@ -1194,8 +1214,23 @@ export function resolveAttack(
       targetSide: enemySide,
       targetSlot,
       amount: damageDealt,
-      text: `${attackerDef.name} → ${defenderDef.name}: ${damageDealt} dano${modText}.`
+      text: `${attackerDef.name} → ${defenderDef.name}: ${damageDealt} dano${modText}${extraSuffix}.`
     });
+
+    if (defenderDef.talent === 'stone_thorns' && !ignoreShield) {
+      retaliation = applyDamageToCreature(state, side, attackerSlot, 1);
+      if (retaliation > 0) {
+        makeEvent(state, {
+          kind: 'damage',
+          side: enemySide,
+          slot: targetSlot,
+          targetSide: side,
+          targetSlot: attackerSlot,
+          amount: retaliation,
+          text: `Espinhos de Rocha: ${defenderDef.name} retaliou ${retaliation} de dano em ${attackerDef.name}.`
+        });
+      }
+    }
 
     // Solar Surge splash to Core (emitted as event for match log & online choreography)
     if (attackerDef.talent === 'solar_surge') {
@@ -1233,10 +1268,11 @@ export function resolveAttack(
       let nextRawAtk = getCreatureAttack(attacker) + nextMod;
       if (attackerDef.talent === 'ember_instinct' && nextEnemy.damageTaken > 0) nextRawAtk += 1;
       if (attackerDef.talent === 'abyssal_strike' && nextEnemy.damageTaken === 0) nextRawAtk += 1;
+      if (hasArcaneResonance) nextRawAtk += 1;
       nextRawAtk = computeSequentialHitRawDamage(attackerDef.stage, Math.max(1, nextRawAtk));
 
       const nextHpBefore = getCreatureCurrentDef(nextEnemy);
-      const dealt = applyDamageToCreature(state, enemySide, nextSlot, nextRawAtk);
+      const dealt = applyDamageToCreature(state, enemySide, nextSlot, nextRawAtk, ignoreShield);
       const mitigated = nextRawAtk - dealt;
       const killedNext = dealt >= nextHpBefore;
       const absorbed = Math.min(dealt, nextHpBefore);
@@ -1261,6 +1297,7 @@ export function resolveAttack(
     }
 
     const killed = resolveDeaths(state, enemySide);
+    resolveDeaths(state, side);
     if (killed > 0 && attackerDef.talent === 'cinder_fury' && state.players[side].board[attackerSlot]) {
       state.players[side].board[attackerSlot]!.permanentAttackBonus += 1;
       makeEvent(state, {
@@ -1332,6 +1369,8 @@ export function endTurn(inputState: GameState): GameState {
     c.currentDef = getCreatureCurrentDef(c);
   }
   resolveDeaths(state, endingSide);
+  const nextSidePreview: Side = endingSide === 'player' ? 'ai' : 'player';
+  resolveDeaths(state, nextSidePreview);
 
   // Switch active side & increment turn when returning to player
   const nextSide: Side = endingSide === 'player' ? 'ai' : 'player';
@@ -1353,6 +1392,10 @@ export function endTurn(inputState: GameState): GameState {
   for (let i = 0; i < BOARD_SLOTS; i++) {
     const c = nextPlayer.board[i];
     if (!c) continue;
+    if (getCreatureCurrentDef(c) <= 0) {
+      nextPlayer.board[i] = null;
+      continue;
+    }
     c.turnsOnBoard += 1;
     c.hasAttackedThisTurn = false;
     c.evolvedThisTurn = false;
@@ -1371,6 +1414,37 @@ export function endTurn(inputState: GameState): GameState {
         text: `Maré Serena (${def.name}): recuperou +1 de DEF.`,
         hiddenText: c.revealed ? undefined : `Carta oculta (Pos. ${i + 1}): recuperou +1 de DEF.`
       });
+    }
+    if (def?.talent === 'grove_mend') {
+      let mostWoundedSlot: number | null = null;
+      let highestDamage = 0;
+      for (let j = 0; j < BOARD_SLOTS; j++) {
+        const ally = nextPlayer.board[j];
+        if (!ally || getCreatureCurrentDef(ally) <= 0) continue;
+        if (ally.damageTaken > highestDamage) {
+          highestDamage = ally.damageTaken;
+          mostWoundedSlot = j;
+        }
+      }
+      if (mostWoundedSlot !== null) {
+        const ally = nextPlayer.board[mostWoundedSlot]!;
+        const allyName = CARD_MAP[ally.cardId]?.name ?? `Pos. ${mostWoundedSlot + 1}`;
+        ally.damageTaken = Math.max(0, ally.damageTaken - 1);
+        ally.currentDef = getCreatureCurrentDef(ally);
+        makeEvent(state, {
+          kind: 'heal',
+          side: nextSide,
+          slot: i,
+          targetSide: nextSide,
+          targetSlot: mostWoundedSlot,
+          amount: 1,
+          text: `Seiva Viva (${def.name}): curou +1 de DEF em ${allyName}.`,
+          hiddenText:
+            c.revealed && ally.revealed
+              ? undefined
+              : `Carta oculta (Pos. ${mostWoundedSlot + 1}): recuperou +1 de DEF.`
+        });
+      }
     }
   }
 
@@ -1398,27 +1472,36 @@ export function endTurn(inputState: GameState): GameState {
   return state;
 }
 
-function estimateAttackDamage(attacker: BoardCreature, defender: BoardCreature | null): number {
+function estimateAttackDamage(
+  attacker: BoardCreature,
+  defender: BoardCreature | null,
+  attackerHandCount = 0
+): number {
   const atkDef = CARD_MAP[attacker.cardId];
   if (!atkDef) return getCreatureAttack(attacker);
+  const arcaneBonus = atkDef.talent === 'arcane_resonance' && attackerHandCount >= 4 ? 1 : 0;
   if (!defender) {
-    let dmg = getCreatureAttack(attacker);
+    let dmg = getCreatureAttack(attacker) + arcaneBonus;
     if (atkDef.talent === 'blazing_tempo') dmg += 1;
     if (atkDef.talent === 'solar_surge') dmg += 1;
     return Math.max(1, dmg);
   }
   // Fair Fog-of-War: AI cannot read stats, element, or shell of a face-down player card
   if (!defender.revealed) {
-    return Math.max(1, getCreatureAttack(attacker));
+    return Math.max(1, getCreatureAttack(attacker) + arcaneBonus);
   }
   const defDef = CARD_MAP[defender.cardId];
-  if (!defDef) return getCreatureAttack(attacker);
+  if (!defDef) return getCreatureAttack(attacker) + arcaneBonus;
   const mod = getElementalModifier(atkDef.element, defDef.element);
-  let dmg = getCreatureAttack(attacker) + mod;
+  let dmg = getCreatureAttack(attacker) + mod + arcaneBonus;
   if (atkDef.talent === 'ember_instinct' && defender.damageTaken > 0) dmg += 1;
   if (atkDef.talent === 'abyssal_strike' && defender.damageTaken === 0) dmg += 1;
   dmg = Math.max(1, dmg);
-  if (defDef.talent === 'obsidian_shell' && !defender.shellUsedThisTurn) {
+  if (
+    atkDef.talent !== 'wind_pierce' &&
+    defDef.talent === 'obsidian_shell' &&
+    !defender.shellUsedThisTurn
+  ) {
     dmg = Math.max(0, dmg - 1);
   }
   return dmg;
@@ -1440,6 +1523,9 @@ function scoreEvolutionChoice(
       score += mod * 2.5;
       if (option.talent === 'ember_instinct' && opposing.damageTaken > 0) score += 2.2;
       if (option.talent === 'abyssal_strike' && opposing.damageTaken === 0) score += 2.0;
+      if (option.talent === 'wind_pierce' && (oppDef.talent === 'obsidian_shell' || oppDef.talent === 'stone_thorns')) {
+        score += 3.0;
+      }
     }
   } else if (!opposing) {
     if (option.talent === 'solar_surge' || option.talent === 'blazing_tempo') score += 3.0;
@@ -1447,16 +1533,27 @@ function scoreEvolutionChoice(
 
   if (ai.coreHp <= 12) {
     score += (option.defense ?? 0) * 1.4;
-    if (option.talent === 'mist_veil' || option.talent === 'tide_recovery' || option.talent === 'obsidian_shell') {
+    if (
+      option.talent === 'mist_veil' ||
+      option.talent === 'tide_recovery' ||
+      option.talent === 'obsidian_shell' ||
+      option.talent === 'stone_thorns' ||
+      option.talent === 'grove_mend'
+    ) {
       score += 4.0;
     }
   }
   if (player.coreHp <= 10) {
     score += (option.attack ?? 0) * 1.6;
-    if (option.talent === 'solar_surge' || option.talent === 'blazing_tempo') score += 3.5;
+    if (option.talent === 'solar_surge' || option.talent === 'blazing_tempo' || option.talent === 'wind_pierce') {
+      score += 3.5;
+    }
   }
   if (ai.hand.length <= 3 && option.talent === 'spirit_link') {
     score += 4.0;
+  }
+  if (ai.hand.length >= 4 && option.talent === 'arcane_resonance') {
+    score += 3.2;
   }
   if (option.talent === 'cinder_fury') score += 1.4;
   return score;
@@ -2053,34 +2150,36 @@ function computeMestreAction(state: GameState): AiActionStep {
     const resolvedTarget = resolvePrimaryTargetSlot(player.board, slot);
     const opp = resolvedTarget !== null ? player.board[resolvedTarget] : null;
     if (!opp || resolvedTarget === null) {
-      const dmg = estimateAttackDamage(c, null);
+      const dmg = estimateAttackDamage(c, null, ai.hand.length);
       attackCandidates.push({ action: { type: 'attack', slot, targetSlot: slot }, score: 10 + dmg * 2 });
       continue;
     }
-    const dmg = estimateAttackDamage(c, opp);
+    const dmg = estimateAttackDamage(c, opp, ai.hand.length);
     const oppKnown = opp.revealed;
     const oppHp = oppKnown ? getCreatureCurrentDef(opp) : 3;
     const kills = oppKnown && dmg >= oppHp;
     const oppStage = oppKnown ? (CARD_MAP[opp.cardId]?.stage ?? 1) : 1;
 
-    // Total sequential pressure across all occupied enemy creatures (no retaliation on own turn)
+    // Total sequential pressure across all occupied enemy creatures
     let totalDmg = dmg;
     let totalKills = kills ? 1 : 0;
     const atkDef = CARD_MAP[c.cardId];
+    const ignoreShield = atkDef?.talent === 'wind_pierce';
+    const arcaneBonus = atkDef?.talent === 'arcane_resonance' && ai.hand.length >= 4 ? 1 : 0;
     for (let offset = 1; offset < BOARD_SLOTS; offset++) {
       const next = player.board[(resolvedTarget + offset) % BOARD_SLOTS];
       if (!next) continue;
       if (!next.revealed) {
-        totalDmg += computeSequentialHitRawDamage(atkDef?.stage, Math.max(1, getCreatureAttack(c)));
+        totalDmg += computeSequentialHitRawDamage(atkDef?.stage, Math.max(1, getCreatureAttack(c) + arcaneBonus));
         continue;
       }
       const nextDef = CARD_MAP[next.cardId];
       const nextMod = atkDef && nextDef ? getElementalModifier(atkDef.element, nextDef.element) : 0;
-      let nextRaw = getCreatureAttack(c) + nextMod;
+      let nextRaw = getCreatureAttack(c) + nextMod + arcaneBonus;
       if (atkDef?.talent === 'ember_instinct' && next.damageTaken > 0) nextRaw += 1;
       if (atkDef?.talent === 'abyssal_strike' && next.damageTaken === 0) nextRaw += 1;
       let nd = computeSequentialHitRawDamage(atkDef?.stage, Math.max(1, nextRaw));
-      if (nextDef?.talent === 'obsidian_shell' && !next.shellUsedThisTurn) {
+      if (!ignoreShield && nextDef?.talent === 'obsidian_shell' && !next.shellUsedThisTurn) {
         nd = Math.max(0, nd - 1);
       }
       totalDmg += nd;
@@ -2088,8 +2187,9 @@ function computeMestreAction(state: GameState): AiActionStep {
     }
 
     let score = 6 + totalDmg * 1.4 + totalKills * 5 + (kills ? oppStage * 2 : 0);
-    if (CARD_MAP[c.cardId]?.talent === 'solar_surge') score += 2.2;
-    if (totalKills > 0 && CARD_MAP[c.cardId]?.talent === 'cinder_fury') score += 3.0;
+    if (atkDef?.talent === 'solar_surge') score += 2.2;
+    if (totalKills > 0 && atkDef?.talent === 'cinder_fury') score += 3.0;
+    if (oppKnown && CARD_MAP[opp.cardId]?.talent === 'stone_thorns' && !ignoreShield) score -= 1.5;
     if (ai.coreHp <= 6 && oppKnown && getCreatureAttack(opp) >= 3) score += 5;
 
     attackCandidates.push({ action: { type: 'attack', slot, targetSlot: resolvedTarget }, score });

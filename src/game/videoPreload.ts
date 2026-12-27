@@ -23,6 +23,16 @@ export function collectMatchVideoPaths(
       paths.push(vp);
     }
   }
+  for (const id of boardCardIds) {
+    const evolutions = cardMap[id]?.evolutions ?? [];
+    for (const evoId of evolutions) {
+      const evp = cardMap[evoId]?.evolutionVideoPath;
+      if (evp && !seen.has(evp)) {
+        seen.add(evp);
+        paths.push(evp);
+      }
+    }
+  }
   return paths;
 }
 

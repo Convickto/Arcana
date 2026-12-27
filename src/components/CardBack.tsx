@@ -26,11 +26,11 @@ export const CardBack = memo(function CardBack({
   const sizeClass =
     size === 'board'
       ? fillHeight
-        ? 'arcana-board-card w-full h-full max-h-[164px] sm:w-[154px] sm:h-full sm:max-h-[216px]'
-        : 'arcana-board-card w-full h-[164px] sm:w-[154px] sm:h-[216px]'
+        ? 'arcana-board-card w-full h-full max-h-[164px] sm:w-[168px] sm:h-full sm:max-h-[clamp(180px,26vh,240px)] lg:w-[202px] lg:max-h-[clamp(210px,29.5vh,290px)] xl:w-[216px] xl:max-h-[clamp(220px,30vh,300px)]'
+        : 'arcana-board-card w-full h-[164px] sm:w-[168px] sm:h-[234px] lg:w-[202px] lg:h-[272px]'
       : size === 'detail'
         ? 'w-full max-w-[260px] h-[346px]'
-        : 'arcana-hand-card w-[126px] h-[176px] sm:w-[152px] sm:h-[218px]';
+        : 'arcana-hand-card w-[126px] h-[176px] sm:w-[152px] sm:h-[214px] lg:w-[162px] lg:h-[222px]';
 
   const borderStyle = targeted
     ? 'border-[#F2746B] ring-2 ring-[#F2746B]/55 shadow-[0_0_20px_rgba(242,116,107,0.35),0_8px_20px_rgba(0,0,0,0.5)]'

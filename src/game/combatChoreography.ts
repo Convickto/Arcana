@@ -83,10 +83,10 @@ export interface ContinuousFlightTimeline {
  * para que o jogador sempre consiga ler cada ação, passiva e reação com calma.
  */
 export const CALLOUT_READ_TIMING = {
-  bannerActionMs: 2600,
-  bannerImportantMs: 3100,
-  bannerHitMs: 2300,
-  actionCadenceMs: 280
+  bannerActionMs: 1400,
+  bannerImportantMs: 1750,
+  bannerHitMs: 1200,
+  actionCadenceMs: 360
 } as const;
 
 export function getChoreographyTiming(speed: AnimationSpeed): ChoreographyTiming {
@@ -105,12 +105,12 @@ export function getChoreographyTiming(speed: AnimationSpeed): ChoreographyTiming
       };
     case 'normal':
       return {
-        windupMs: 120,
-        lungeMs: 210,
-        dashMs: 230,
-        reboundMs: 120,
-        returnMs: 260,
-        chainPauseMs: 220,
+        windupMs: 190,
+        lungeMs: 340,
+        dashMs: 380,
+        reboundMs: 190,
+        returnMs: 380,
+        chainPauseMs: 440,
         bannerActionMs: CALLOUT_READ_TIMING.bannerActionMs,
         bannerImportantMs: CALLOUT_READ_TIMING.bannerImportantMs,
         bannerHitMs: CALLOUT_READ_TIMING.bannerHitMs
@@ -118,12 +118,12 @@ export function getChoreographyTiming(speed: AnimationSpeed): ChoreographyTiming
     case 'rapido':
     default:
       return {
-        windupMs: 95,
-        lungeMs: 170,
-        dashMs: 185,
-        reboundMs: 95,
-        returnMs: 220,
-        chainPauseMs: 170,
+        windupMs: 130,
+        lungeMs: 240,
+        dashMs: 270,
+        reboundMs: 130,
+        returnMs: 260,
+        chainPauseMs: 280,
         bannerActionMs: CALLOUT_READ_TIMING.bannerActionMs,
         bannerImportantMs: CALLOUT_READ_TIMING.bannerImportantMs,
         bannerHitMs: CALLOUT_READ_TIMING.bannerHitMs
@@ -262,6 +262,20 @@ export function buildContinuousFlightTimeline(
       isImpactFor: i
     });
 
+    // Clear visual beat on the struck target so the player reads damage, particles, and effects before the next jump
+    const holdMs = targets.length > 1 ? timing.chainPauseMs : Math.round(timing.chainPauseMs * 0.6);
+    if (holdMs > 0) {
+      cursorMs += holdMs;
+      poses.push({
+        t: cursorMs,
+        x: vec.dx,
+        y: vec.dy,
+        s: hitScale - 0.03,
+        r: vec.angleDeg * 0.85,
+        easing: 'cubic-bezier(0.16, 1, 0.3, 1)'
+      });
+    }
+
     // Brief elastic rebound along direction toward next target (or back toward home)
     const nextVec = vectors[i + 1];
     const reboundDx = nextVec ? nextVec.dx - vec.dx : -vec.dx;
@@ -398,7 +412,8 @@ export function buildAttackSequence(params: {
   } else {
     const defName = defCard?.name ?? `Pos. ${primarySlot + 1}`;
     const wasDefenderHidden = !rawDefender.revealed;
-    const defShellReady = defCard?.talent === 'obsidian_shell' && !rawDefender.shellUsedThisTurn;
+    const ignoreShield = attackerCard?.talent === 'wind_pierce';
+    const defShellReady = !ignoreShield && defCard?.talent === 'obsidian_shell' && !rawDefender.shellUsedThisTurn;
     const rawPrimaryMitigated = defShellReady ? 1 : 0;
     const defenderKilled = result.state.players[defenderSide].board[primarySlot] === null;
     const effects: string[] = [];
@@ -428,6 +443,10 @@ export function buildAttackSequence(params: {
       effects.push('Farpas Abissais (+1 vs intacto)');
       explainParts.push(`Farpas Abissais de ${attackerName} deu +1 ATQ porque ${defName} tinha DEF cheia`);
     }
+    if (ignoreShield && (defCard?.talent === 'obsidian_shell' || defCard?.talent === 'stone_thorns')) {
+      effects.push('Lâmina Eólica (ignora escudo)');
+      explainParts.push(`Lâmina Eólica de ${attackerName} ignorou a proteção de ${defName}`);
+    }
     if (rawPrimaryMitigated > 0) {
       effects.push(`Reação: Casca Ancestral (-1 dano)`);
       explainParts.push(
@@ -435,6 +454,10 @@ export function buildAttackSequence(params: {
           ? `Casca Ancestral de ${defName} absorveu todo o dano deste golpe (-1)`
           : `Casca Ancestral de ${defName} bloqueou 1 de dano`
       );
+    }
+    if (result.retaliation > 0) {
+      effects.push(`Espinhos de Rocha (-${result.retaliation} retal.)`);
+      explainParts.push(`${defName} retaliou ${result.retaliation} de dano em ${attackerName}`);
     }
 
     const baseSummary = defenderKilled

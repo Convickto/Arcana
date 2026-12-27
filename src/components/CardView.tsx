@@ -1,8 +1,10 @@
 import { memo } from 'react';
 import { EyeOff, Play, Shield, Swords, Zap } from 'lucide-react';
 import type { CardDef } from '../data/cards';
+import { getCardEffectIconMeta } from '../data/effectIcons';
 import { ELEMENTS } from '../data/elements';
 import { CardArt } from './CardArt';
+import { EffectGlyph } from './EffectGlyph';
 
 interface CardViewProps {
   card: CardDef;
@@ -69,22 +71,24 @@ export const CardView = memo(function CardView({
   const atk = effectiveAttack ?? card.attack;
   const def = currentDef ?? card.defense;
   const isWounded = currentDef !== undefined && maxDef !== undefined && currentDef < maxDef;
+  const isDefeatedPreview = size === 'board' && card.category === 'creature' && currentDef !== undefined && currentDef <= 0;
+  const effectMeta = getCardEffectIconMeta(card);
   const showFoil = foil ?? (card.rarity === 'rara' || card.rarity === 'mitica' || canEvolve);
 
   // Mobile-first dimensions:
-  // - board fits 3 side-by-side effortlessly inside 360px-430px viewports AND expands cleanly on sm+/desktop
+  // - board fits 3 side-by-side effortlessly inside 360px-430px viewports AND scales comfortably on PC
   // - hand fits comfortably inside bottom thumb dock with smooth horizontal snap scroll
   // - grid fills 2-col mobile encyclopedia cleanly
   const sizeClass =
     size === 'board'
       ? fillHeight
-        ? 'arcana-board-card w-full h-full max-h-[164px] sm:w-[154px] sm:h-full sm:max-h-[216px]'
-        : 'arcana-board-card w-full h-[164px] sm:w-[154px] sm:h-[216px]'
+        ? 'arcana-board-card w-full h-full max-h-[164px] sm:w-[168px] sm:h-full sm:max-h-[clamp(180px,26vh,240px)] lg:w-[202px] lg:max-h-[clamp(210px,29.5vh,290px)] xl:w-[216px] xl:max-h-[clamp(220px,30vh,300px)]'
+        : 'arcana-board-card w-full h-[164px] sm:w-[168px] sm:h-[234px] lg:w-[202px] lg:h-[272px]'
       : size === 'detail'
         ? 'w-full max-w-[260px] h-[346px]'
         : size === 'grid'
           ? 'w-full h-[206px] sm:h-[218px]'
-          : 'arcana-hand-card w-[126px] h-[176px] sm:w-[152px] sm:h-[218px]';
+          : 'arcana-hand-card w-[126px] h-[176px] sm:w-[152px] sm:h-[214px] lg:w-[162px] lg:h-[222px]';
 
   const artHeight =
     fillHeight
@@ -167,10 +171,15 @@ export const CardView = memo(function CardView({
           playbackRate={playbackRate}
           onVideoEnd={onVideoEnd}
         />
-        {card.videoPath && !playVideo && size !== 'board' && (
+        {(card.videoPath || card.evolutionVideoPath) && !playVideo && size !== 'board' && (
           <span
-            aria-label="Carta com animação de ação"
-            className="pointer-events-none absolute top-1 left-1 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[#0B0E14]/80 text-[#F4D38B] border border-[#D4A359]/45"
+            aria-label={card.videoPath ? 'Carta com animação de ação' : 'Carta com animação de evolução'}
+            title={card.videoPath ? 'Possui animação de ação' : 'Possui animação de evolução'}
+            className={`pointer-events-none absolute top-1 left-1 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[#0B0E14]/82 border ${
+              card.videoPath
+                ? 'text-[#F4D38B] border-[#D4A359]/45'
+                : 'text-[#C8B2FF] border-[#9B78E8]/60'
+            }`}
           >
             <Play className="h-2.5 w-2.5 fill-current ml-0.5" />
           </span>
@@ -213,21 +222,47 @@ export const CardView = memo(function CardView({
             <EyeOff className="h-2.5 w-2.5" />
           </span>
         )}
+        {isDefeatedPreview && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#1A0608]/78 backdrop-blur-[1px]">
+            <span className="rounded-md border border-[#FF8A80]/80 bg-[#3B0F14]/95 px-2.5 py-0.5 font-mono text-xs font-extrabold tracking-widest text-[#FFE4E1] shadow-lg">
+              KO
+            </span>
+            <span className="mt-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-[#FFB8B1]">
+              Abatida
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Card Title & Effect */}
-      <div className={`flex flex-col justify-between px-1.5 sm:px-2.5 bg-[#141A26] ${fillHeight ? 'shrink-0 py-1 sm:pt-2 sm:pb-2.5' : 'flex-1 min-h-0 pt-1.5 sm:pt-2 pb-1.5 sm:pb-2.5'}`}>
+      <div className={`flex flex-col justify-between px-1.5 sm:px-2.5 lg:px-3 bg-[#141A26] ${fillHeight ? 'shrink-0 py-1 sm:pt-2 sm:pb-2.5' : 'flex-1 min-h-0 pt-1.5 sm:pt-2 pb-1.5 sm:pb-2.5'}`}>
         <div className="min-w-0">
-          <div className={`font-display truncate font-semibold leading-tight text-[#F3EFE6] ${size === 'board' ? 'text-[10px] sm:text-[12px]' : 'text-[10.5px] sm:text-[12px]'}`}>
-            {card.name}
+          <div className="flex items-center justify-between gap-1">
+            <div className={`font-display truncate font-semibold leading-tight text-[#F3EFE6] ${size === 'board' ? 'text-[10px] sm:text-[12px] lg:text-[13px]' : 'text-[10.5px] sm:text-[12px]'}`}>
+              {card.name}
+            </div>
+            {effectMeta && size === 'board' && (
+              <span
+                title={card.talentName ? `${card.talentName}: ${effectMeta.shortLabel}` : effectMeta.shortLabel}
+                className="hidden sm:inline-flex shrink-0 items-center justify-center rounded p-0.5 border"
+                style={{
+                  color: effectMeta.color,
+                  backgroundColor: effectMeta.bg,
+                  borderColor: effectMeta.border
+                }}
+              >
+                <EffectGlyph icon={effectMeta.icon} className="h-3 w-3" color={effectMeta.color} />
+              </span>
+            )}
           </div>
           {/* Hide long prose inside compact mobile board cards to preserve crisp readability */}
-          <div className={`arcana-card-desc mt-0.5 text-[9.5px] sm:text-[10px] leading-snug text-[#B4AEA2] ${size === 'board' ? 'hidden sm:line-clamp-2' : 'line-clamp-2'}`}>
+          <div className={`arcana-card-desc mt-0.5 text-[9.5px] sm:text-[10px] lg:text-[10.5px] leading-snug text-[#B4AEA2] ${size === 'board' ? 'hidden sm:line-clamp-2' : 'line-clamp-2'}`}>
             {card.talentName ? `${card.talentName}: ${card.talentText}` : card.description}
           </div>
           {size === 'board' && card.talentName && (
-            <div className="arcana-card-talent mt-0.5 truncate text-[9px] text-[#B4AEA2] sm:hidden">
-              {card.talentName}
+            <div className="arcana-card-talent mt-0.5 flex items-center gap-0.5 truncate text-[9px] text-[#B4AEA2] sm:hidden">
+              {effectMeta && <EffectGlyph icon={effectMeta.icon} className="h-2.5 w-2.5 shrink-0" color={effectMeta.color} />}
+              <span className="truncate">{card.talentName}</span>
             </div>
           )}
         </div>
