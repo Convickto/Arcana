@@ -171,7 +171,7 @@ export function MatchLobbyModal({
           const msg =
             reason === 'timeout'
               ? `Nenhum oponente encontrado em ${QUEUE_TIMEOUT_SEC}s — iniciando contra Bot ${BOT_DIFFICULTY_MAP[effectiveDifficulty].label} (Nv. ${xpInfo.level}).`
-              : `Servidor online offline neste preview — iniciando contra Bot ${BOT_DIFFICULTY_MAP[effectiveDifficulty].label} (Nv. ${xpInfo.level}).`;
+              : `Servidor online indisponível neste endereço — iniciando contra Bot ${BOT_DIFFICULTY_MAP[effectiveDifficulty].label} (Nv. ${xpInfo.level}).`;
           onStartLocal(effectiveDifficulty, msg);
         },
         onError: (msg) => {
@@ -418,7 +418,7 @@ export function MatchLobbyModal({
                 </p>
                 {serverOnline === false && (
                   <p className="mt-2 text-xs text-[#E7B75F]">
-                    Preview local detectado: o servidor online será ativado ao publicar no Cloudflare Workers.
+                    Servidor online indisponível neste endereço: ao iniciar aqui, a partida abre direto contra o Computador (sem espera de {QUEUE_TIMEOUT_SEC}s). Para a fila real de {QUEUE_TIMEOUT_SEC}s e salas 1v1, abra pelo seu link <span className="font-mono">*.workers.dev</span> da Cloudflare.
                   </p>
                 )}
               </div>

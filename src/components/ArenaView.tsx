@@ -377,11 +377,16 @@ export function ArenaView({
   const [revealedOverrideMap, setRevealedOverrideMap] = useState<Record<string, FilteredBoardCreature>>({});
   const [spotlight, setSpotlight] = useState<SpotlightTarget | null>(null);
   const [autoResolving, setAutoResolving] = useState(false);
+  const [onlineEndTurnPending, setOnlineEndTurnPending] = useState(false);
   const [choreoRunning, setChoreoRunning] = useState(false);
   const [calloutBusy, setCalloutBusy] = useState(false);
 
   const view: FilteredGameView = isOnline && onlineView ? onlineView : createPlayerView(game, 'player');
   const opponentLabel = isOnline ? view.opponent.name : `Bot ${difficultyLabel}`;
+  const pendingAttackCount =
+    view.status === 'playing' && view.myTurn
+      ? view.me.board.filter((c) => c !== null && !c.hasAttackedThisTurn).length
+      : 0;
 
   const popupIdRef = useRef(1);
   const calloutIdRef = useRef(1);
@@ -1474,6 +1479,7 @@ export function ArenaView({
     if (!isOnline || !onlineClient) return;
     onlineClient.setCallbacks({
       onState: (nextView, newEvents) => {
+        setOnlineEndTurnPending(false);
         if (newEvents.length > 0) {
           for (const ev of newEvents) {
             onlineQueueRef.current.push({ event: ev, nextView });
@@ -1496,10 +1502,12 @@ export function ArenaView({
         );
       },
       onError: (msg) => {
+        setOnlineEndTurnPending(false);
         arcanaAudio.playError();
         setFeedback(msg);
       },
       onClose: () => {
+        setOnlineEndTurnPending(false);
         setFeedback('Conexão encerrada com o servidor.');
       }
     });
@@ -2664,18 +2672,36 @@ export function ArenaView({
   };
 
   const handleEndTurn = () => {
-    if (paused || autoResolving || cutInActiveRef.current || choreoBusyRef.current || view.status !== 'playing' || !view.myTurn) return;
+    if (
+      paused ||
+      autoResolving ||
+      onlineEndTurnPending ||
+      cutInActiveRef.current ||
+      choreoBusyRef.current ||
+      view.status !== 'playing' ||
+      !view.myTurn
+    ) {
+      return;
+    }
     setSelectedHandIdx(null);
     setEvolveSlot(null);
     triggerHaptic('tap');
 
+    const hasPendingActions = view.me.board.some((c) => c !== null && !c.hasAttackedThisTurn);
+
     if (isOnline && onlineClient) {
+      setOnlineEndTurnPending(true);
+      if (hasPendingActions) {
+        arcanaAudio.playSelect();
+        setFeedback('Resolvendo ações das suas cartas em ordem...');
+      } else {
+        arcanaAudio.playTurn();
+        setFeedback(`Turno de ${opponentLabel}...`);
+      }
       onlineClient.send({ type: 'END_TURN' });
-      setFeedback(`Turno de ${opponentLabel}...`);
       return;
     }
 
-    const hasPendingActions = game.players.player.board.some((c) => c !== null && !c.hasAttackedThisTurn);
     if (hasPendingActions) {
       arcanaAudio.playSelect();
       setFeedback('Resolvendo ações das suas cartas em ordem...');
@@ -2828,7 +2854,11 @@ export function ArenaView({
           {isOnline && turnSecondsLeft !== null && (
             <span
               className={`font-mono tabular-nums font-semibold ${
-                turnSecondsLeft <= 12 ? 'text-[#F28D85]' : 'text-[#89CDE2]'
+                turnSecondsLeft <= 10 && view.myTurn
+                  ? 'text-[#F2746B] animate-pulse'
+                  : turnSecondsLeft <= 12
+                    ? 'text-[#F28D85]'
+                    : 'text-[#89CDE2]'
               }`}
             >
               {turnSecondsLeft}s
@@ -3357,14 +3387,20 @@ export function ArenaView({
         <div className="flex items-stretch lg:flex-col lg:min-w-[160px] shrink-0">
           <button
             type="button"
-            disabled={!view.myTurn || view.status !== 'playing' || autoResolving || choreoRunning}
+            disabled={!view.myTurn || view.status !== 'playing' || autoResolving || onlineEndTurnPending || choreoRunning}
             onClick={handleEndTurn}
-            className="w-full min-h-[42px] sm:min-h-[44px] flex items-center justify-center gap-1 rounded-xl lg:rounded-md bg-[#D4A359] px-4 text-sm font-semibold text-[#0B0E14] transition-transform active:scale-[0.98] hover:bg-[#E4B870] disabled:opacity-45 whitespace-nowrap"
+            className={`w-full min-h-[42px] sm:min-h-[44px] flex items-center justify-center gap-1 rounded-xl lg:rounded-md bg-[#D4A359] px-4 text-sm font-semibold text-[#0B0E14] transition-all active:scale-[0.98] hover:bg-[#E4B870] disabled:opacity-45 whitespace-nowrap ${
+              view.myTurn && pendingAttackCount > 0 && !autoResolving && !onlineEndTurnPending
+                ? 'ring-2 ring-[#F4D38B]/70 shadow-[0_0_18px_rgba(212,163,89,0.38)]'
+                : ''
+            }`}
           >
-            {autoResolving
+            {autoResolving || onlineEndTurnPending
               ? 'Resolvendo...'
               : view.myTurn
-                ? 'Encerrar Turno'
+                ? pendingAttackCount > 0
+                  ? `Atacar (${pendingAttackCount}) & Passar`
+                  : 'Encerrar Turno'
                 : isOnline
                   ? 'Turno Oponente'
                   : 'Aguardando Bot'}

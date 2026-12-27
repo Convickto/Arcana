@@ -46,6 +46,7 @@ export function TitleScreen({
     <div className="relative min-h-[100dvh] w-full overflow-hidden bg-[#0B0E14] text-[#F3EFE6]">
       {/* Full-bleed responsive key art: 9:16 vertical on mobile, 16:9 widescreen on sm+/desktop */}
       <picture className="pointer-events-none absolute inset-0 h-full w-full">
+        <source media="(min-width: 640px)" srcSet={resolveAssetUrl(HERO_ART.titleBgWebp)} type="image/webp" />
         <source media="(min-width: 640px)" srcSet={resolveAssetUrl(HERO_ART.titleBg)} />
         <img
           src={resolveAssetUrl(HERO_ART.titleBgMobile)}

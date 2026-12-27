@@ -13,6 +13,8 @@ import {
   swapCardInHand,
   evolveCreature,
   endTurn,
+  mapEventForSeat,
+  resolveAllPendingAttacks,
   resolveAttack,
   canEvolveCreature,
   equipRelic,
@@ -860,3 +862,38 @@ test('AI regression: Beginner attacks without stalling, equips relics, cycles de
   assert.equal(lethalMestre.type, 'spell');
   assert.equal(lethalMestre.targetSlot, 0);
 });
+
+test('resolveAllPendingAttacks executes ready attacks left-to-right and swapCardInHand hides drawn card from opponent', () => {
+  // 1. resolveAllPendingAttacks runs slot 0 -> 1 -> 2 and stops cleanly when Core reaches 0
+  let s = createOnlineGameState('Ana', DEFAULT_PLAYER_DECK_30, 'Bia', AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  s.players.player.board = [
+    makeTestCreature('ignis_001', 0, { baseAttack: 3, revealed: false }),
+    makeTestCreature('nympha_001', 1, { baseAttack: 3, revealed: false }),
+    makeTestCreature('ignis_001', 2, { baseAttack: 3, revealed: false })
+  ];
+  s.players.ai.board = [null, null, null];
+  s.players.ai.coreHp = 5;
+
+  const volley = resolveAllPendingAttacks(s, 'player');
+  assert.equal(volley.attacksResolved, 2); // Slot 0 (3 dmg -> 2 HP) and Slot 1 (3 dmg -> 0 HP); Slot 2 does not fire
+  assert.equal(volley.state.status, 'victory');
+  assert.equal(volley.state.players.ai.coreHp, 0);
+  assert.equal(volley.state.players.player.board[0]?.revealed, true);
+  assert.equal(volley.state.players.player.board[1]?.revealed, true);
+  assert.equal(volley.state.players.player.board[2]?.revealed, false);
+
+  // 2. swapCardInHand never leaks the newly drawn card to the opponent via event text
+  let sw = createOnlineGameState('Ana', DEFAULT_PLAYER_DECK_30, 'Bia', AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  sw.players.player.energy = 3;
+  sw.players.player.hand = ['relic_001'];
+  sw.players.player.deck = ['ignis_001'];
+  const swRes = swapCardInHand(sw, 'player', 0);
+  assert.equal(swRes.ok, true);
+  const topEv = swRes.state.log[0];
+  const ownViewEv = mapEventForSeat(topEv, 'player');
+  const oppViewEv = mapEventForSeat(topEv, 'ai');
+  assert.ok(ownViewEv.text.includes('Ignis'));
+  assert.ok(!oppViewEv.text.includes('Ignis'));
+  assert.ok(oppViewEv.text.includes('carta oculta'));
+});
+

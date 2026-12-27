@@ -52,19 +52,30 @@ function buildWsUrl(path: string): string {
   return `${protocol}//${window.location.host}${path}`;
 }
 
-export async function checkOnlineServerStatus(): Promise<{ online: boolean; queueSize: number }> {
+export type OnlineProbeState = 'online' | 'offline' | 'error';
+
+export async function checkOnlineServerStatus(): Promise<{
+  online: boolean;
+  queueSize: number;
+  state: OnlineProbeState;
+}> {
   try {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3000);
-    const res = await fetch('/api/status', { signal: controller.signal });
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+    const res = await fetch('/api/status', { signal: controller.signal, cache: 'no-store' });
     window.clearTimeout(timer);
-    if (!res.ok) return { online: false, queueSize: 0 };
+    if (!res.ok) return { online: false, queueSize: 0, state: 'offline' };
     const ct = res.headers.get('content-type') ?? '';
-    if (!ct.includes('application/json')) return { online: false, queueSize: 0 };
+    if (!ct.includes('application/json')) return { online: false, queueSize: 0, state: 'offline' };
     const data = (await res.json()) as { online?: boolean; queueSize?: number };
-    return { online: Boolean(data.online), queueSize: typeof data.queueSize === 'number' ? data.queueSize : 0 };
+    const isOnline = Boolean(data.online);
+    return {
+      online: isOnline,
+      queueSize: typeof data.queueSize === 'number' ? data.queueSize : 0,
+      state: isOnline ? 'online' : 'offline'
+    };
   } catch {
-    return { online: false, queueSize: 0 };
+    return { online: false, queueSize: 0, state: 'error' };
   }
 }
 
@@ -211,11 +222,18 @@ export function startMatchmaking(
   let settled = false;
   let ws: WebSocket | null = null;
   let timeoutId: number | null = null;
+  let retryTimerId: number | null = null;
+  let sawQueued = false;
+  let retried = false;
 
   const cleanup = () => {
     if (timeoutId !== null) {
       window.clearTimeout(timeoutId);
       timeoutId = null;
+    }
+    if (retryTimerId !== null) {
+      window.clearTimeout(retryTimerId);
+      retryTimerId = null;
     }
     if (ws) {
       try {
@@ -237,16 +255,8 @@ export function startMatchmaking(
     callbacks.onFallbackToLocal('timeout');
   }, timeoutMs);
 
-  void (async () => {
-    const status = await checkOnlineServerStatus();
+  const openQueueSocket = () => {
     if (cancelled || settled) return;
-    if (!status.online) {
-      settled = true;
-      cleanup();
-      callbacks.onFallbackToLocal('unavailable');
-      return;
-    }
-
     try {
       ws = new WebSocket(buildWsUrl('/api/matchmaker'));
     } catch {
@@ -256,8 +266,10 @@ export function startMatchmaking(
       return;
     }
 
-    ws.addEventListener('open', () => {
-      if (cancelled || settled || !ws) return;
+    const activeWs = ws;
+
+    activeWs.addEventListener('open', () => {
+      if (cancelled || settled || ws !== activeWs) return;
       const payload: QueueJoinPayload = {
         type: 'JOIN_QUEUE',
         playerId: identity.playerId,
@@ -266,11 +278,11 @@ export function startMatchmaking(
         level: identity.level,
         handSize: identity.handSize
       };
-      ws.send(JSON.stringify(payload));
+      activeWs.send(JSON.stringify(payload));
     });
 
-    ws.addEventListener('message', (ev) => {
-      if (cancelled || settled || typeof ev.data !== 'string') return;
+    activeWs.addEventListener('message', (ev) => {
+      if (cancelled || settled || ws !== activeWs || typeof ev.data !== 'string') return;
       let msg: ServerMessage;
       try {
         msg = JSON.parse(ev.data) as ServerMessage;
@@ -278,6 +290,7 @@ export function startMatchmaking(
         return;
       }
       if (msg.type === 'QUEUED') {
+        sawQueued = true;
         callbacks.onQueued?.(msg.queueSize);
       } else if (msg.type === 'MATCH_FOUND') {
         settled = true;
@@ -291,19 +304,33 @@ export function startMatchmaking(
       }
     });
 
-    ws.addEventListener('error', () => {
-      if (cancelled || settled) return;
+    const handleDisconnect = () => {
+      if (cancelled || settled || ws !== activeWs) return;
+      ws = null;
+      if (sawQueued && !retried) {
+        retried = true;
+        retryTimerId = window.setTimeout(() => openQueueSocket(), 1500);
+        return;
+      }
       settled = true;
       cleanup();
       callbacks.onFallbackToLocal('unavailable');
-    });
+    };
 
-    ws.addEventListener('close', () => {
-      if (cancelled || settled) return;
+    activeWs.addEventListener('error', handleDisconnect);
+    activeWs.addEventListener('close', handleDisconnect);
+  };
+
+  void (async () => {
+    const status = await checkOnlineServerStatus();
+    if (cancelled || settled) return;
+    if (status.state === 'offline') {
       settled = true;
       cleanup();
       callbacks.onFallbackToLocal('unavailable');
-    });
+      return;
+    }
+    openQueueSocket();
   })();
 
   return () => {

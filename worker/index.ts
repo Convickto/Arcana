@@ -8,6 +8,7 @@ import {
   equipRelic,
   evolveCreature,
   mapEventForSeat,
+  resolveAllPendingAttacks,
   resolveAttack,
   summonCreature,
   swapCardInHand,
@@ -90,12 +91,14 @@ function makeRoomCode(length = 6): string {
   return out;
 }
 
-function safeSend(ws: CfWebSocket | undefined, msg: ServerMessage): void {
-  if (!ws) return;
+function safeSend(ws: CfWebSocket | undefined, msg: ServerMessage): boolean {
+  if (!ws) return false;
+  if (typeof ws.readyState === 'number' && ws.readyState !== 1) return false;
   try {
     ws.send(JSON.stringify(msg));
+    return true;
   } catch {
-    // Ignore closed/broken sockets
+    return false;
   }
 }
 
@@ -119,6 +122,7 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
       'access-control-allow-origin': '*',
       'access-control-allow-methods': 'GET,POST,OPTIONS',
       'access-control-allow-headers': 'content-type'
@@ -218,8 +222,11 @@ export class Matchmaker {
           joinedAt: Date.now()
         };
 
-        // Find the closest-level waiting opponent if any
-        if (this.queue.length > 0) {
+        // Find the closest-level live waiting opponent if any
+        this.queue = this.queue.filter(
+          (e) => typeof e.ws.readyState !== 'number' || e.ws.readyState === 1
+        );
+        while (this.queue.length > 0) {
           let bestIdx = 0;
           let bestDiff = Math.abs(this.queue[0].level - incoming.level);
           for (let i = 1; i < this.queue.length; i++) {
@@ -232,12 +239,16 @@ export class Matchmaker {
           const opponent = this.queue.splice(bestIdx, 1)[0];
           const roomCode = makeRoomCode(6);
 
-          safeSend(opponent.ws, {
+          const notifiedOpponent = safeSend(opponent.ws, {
             type: 'MATCH_FOUND',
             roomCode,
             seat: 'player',
             opponentName: incoming.nickname
           });
+          if (!notifiedOpponent) {
+            // Stale opponent socket; try next player in queue
+            continue;
+          }
           safeSend(incoming.ws, {
             type: 'MATCH_FOUND',
             roomCode,
@@ -369,7 +380,13 @@ export class MatchRoom {
     if (!saved || !saved.game || saved.game.status !== 'playing') return;
     this.room = saved;
     const prevMaxId = saved.game.nextEventId - 1;
-    saved.game = endTurn(saved.game);
+    const volley = resolveAllPendingAttacks(saved.game, saved.game.activeSide);
+    saved.game = volley.state;
+    if (saved.game.status === 'playing') {
+      saved.game = endTurn(saved.game);
+    } else {
+      saved.endReason = 'core_zero';
+    }
     await this.scheduleTurnAlarm(saved);
     await this.persist();
     this.broadcastState(saved, prevMaxId);
@@ -601,7 +618,11 @@ export class MatchRoom {
         break;
       }
       case 'END_TURN': {
-        room.game = endTurn(room.game);
+        const volley = resolveAllPendingAttacks(room.game, seat);
+        room.game = volley.state;
+        if (room.game.status === 'playing') {
+          room.game = endTurn(room.game);
+        }
         await this.scheduleTurnAlarm(room);
         break;
       }

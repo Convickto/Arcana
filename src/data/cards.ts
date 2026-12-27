@@ -61,6 +61,7 @@ export interface CardDef {
 
 export const HERO_ART = {
   titleBg: '/src/assets/images/arcana_cover_desktop_1797857596123.jpg',
+  titleBgWebp: '/src/assets/images/arcana_cover_desktop_1797857596123.webp',
   titleBgMobile: '/src/assets/images/arcana_cover_mobile_1797857593617.jpg',
   arenaTable: '/src/assets/images/arena_table_1797829000854.jpg',
   cardBack: '/assets/aistudio/1798270474340_132f0714.jpg',

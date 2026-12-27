@@ -1067,10 +1067,10 @@ export function swapCardInHand(
     kind: 'discard',
     side,
     amount: SWAP_CARD_COST,
-    text:
-      side === 'player' && drawnName
-        ? `${player.name} trocou ${card.name} por ${drawnName} (-${SWAP_CARD_COST} Energia).`
-        : `${player.name} trocou ${card.name} por uma nova carta (-${SWAP_CARD_COST} Energia).`
+    text: drawnName
+      ? `${player.name} trocou ${card.name} por ${drawnName} (-${SWAP_CARD_COST} Energia).`
+      : `${player.name} trocou ${card.name} por uma nova carta (-${SWAP_CARD_COST} Energia).`,
+    hiddenText: `${player.name} trocou ${card.name} por uma carta oculta (-${SWAP_CARD_COST} Energia).`
   });
 
   return { state, ok: true, discardedCardId: card.id, drawnCardId };
@@ -1274,6 +1274,32 @@ export function resolveAttack(
   }
 
   return { state, ok: true, damageDealt, retaliation, mod, chainHits };
+}
+
+/**
+ * Resolves all remaining ready attacks for `side` in strict left-to-right order (slot 0 -> 1 -> 2).
+ * Stops immediately if the match ends mid-volley.
+ */
+export function resolveAllPendingAttacks(
+  inputState: GameState,
+  side: Side
+): { state: GameState; attacksResolved: number } {
+  let state = inputState;
+  let attacksResolved = 0;
+  if (state.status !== 'playing' || state.activeSide !== side) {
+    return { state, attacksResolved };
+  }
+  for (let slot = 0; slot < BOARD_SLOTS; slot++) {
+    if (state.status !== 'playing') break;
+    const creature = state.players[side].board[slot];
+    if (!creature || creature.hasAttackedThisTurn) continue;
+    const res = resolveAttack(state, side, slot);
+    if (res.ok) {
+      state = res.state;
+      attacksResolved += 1;
+    }
+  }
+  return { state, attacksResolved };
 }
 
 export function endTurn(inputState: GameState): GameState {
