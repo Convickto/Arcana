@@ -26,15 +26,15 @@ export const CardBack = memo(function CardBack({
   const sizeClass =
     size === 'board'
       ? fillHeight
-        ? 'arcana-board-card w-full h-full max-h-[164px] sm:w-[168px] sm:h-full sm:max-h-[clamp(180px,26vh,240px)] lg:w-[202px] lg:max-h-[clamp(210px,29.5vh,290px)] xl:w-[216px] xl:max-h-[clamp(220px,30vh,300px)]'
-        : 'arcana-board-card w-full h-[164px] sm:w-[168px] sm:h-[234px] lg:w-[202px] lg:h-[272px]'
+        ? 'arcana-board-card w-full h-full max-h-[164px] sm:w-[168px] sm:h-full sm:max-h-[clamp(180px,26vh,240px)] lg:w-[206px] lg:max-h-[clamp(210px,29.5vh,290px)] xl:w-[220px] xl:max-h-[clamp(220px,30vh,300px)]'
+        : 'arcana-board-card w-full h-[164px] sm:w-[168px] sm:h-[234px] lg:w-[206px] lg:h-[272px]'
       : size === 'detail'
         ? 'w-full max-w-[260px] h-[346px]'
-        : 'arcana-hand-card w-[126px] h-[176px] sm:w-[152px] sm:h-[214px] lg:w-[162px] lg:h-[222px]';
+        : 'arcana-hand-card w-[126px] h-[176px] sm:w-[154px] sm:h-[214px] lg:w-[166px] lg:h-[224px]';
 
   const borderStyle = targeted
-    ? 'border-[#F2746B] ring-2 ring-[#F2746B]/55 shadow-[0_0_20px_rgba(242,116,107,0.35),0_8px_20px_rgba(0,0,0,0.5)]'
-    : 'border-[#D4A359]/60 hover:border-[#F0C87A] active:scale-[0.97] shadow-[0_8px_22px_rgba(0,0,0,0.55)]';
+    ? 'border-[#F2746B] ring-2 ring-[#F2746B]/60 shadow-[0_0_24px_rgba(242,116,107,0.45),0_12px_26px_rgba(0,0,0,0.65)]'
+    : 'border-[#D8A756]/75 hover:border-[#F7D78C] active:scale-[0.97] shadow-[0_12px_26px_rgba(0,0,0,0.65)]';
 
   const Root = asElement;
 
@@ -49,8 +49,8 @@ export const CardBack = memo(function CardBack({
           }
         : {})}
       data-card-back="true"
-      className={`group relative flex overflow-hidden rounded-lg border bg-[#0B0E14] transition-transform duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A359] ${sizeClass} ${borderStyle} ${
-        hasAttacked ? 'opacity-70 saturate-75' : ''
+      className={`group relative flex overflow-hidden rounded-[10px] border-[1.5px] bg-[#0B0E14] transition-transform duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F0C87A] ${sizeClass} ${borderStyle} ${
+        hasAttacked ? 'opacity-72 saturate-70' : ''
       }`}
     >
       <img
@@ -61,8 +61,12 @@ export const CardBack = memo(function CardBack({
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-1 rounded-[5px] border border-[#E7B75F]/30"
+        className="pointer-events-none absolute inset-[3px] rounded-[7px] border border-[#F0CB80]/42"
       />
+      <span aria-hidden="true" className="pointer-events-none absolute top-[4px] left-[4px] h-2.5 w-2.5 border-t border-l border-[#FFE2A0]/70 rounded-tl-[4px]" />
+      <span aria-hidden="true" className="pointer-events-none absolute top-[4px] right-[4px] h-2.5 w-2.5 border-t border-r border-[#FFE2A0]/70 rounded-tr-[4px]" />
+      <span aria-hidden="true" className="pointer-events-none absolute bottom-[4px] left-[4px] h-2.5 w-2.5 border-b border-l border-[#FFE2A0]/70 rounded-bl-[4px]" />
+      <span aria-hidden="true" className="pointer-events-none absolute bottom-[4px] right-[4px] h-2.5 w-2.5 border-b border-r border-[#FFE2A0]/70 rounded-br-[4px]" />
     </Root>
   );
 });

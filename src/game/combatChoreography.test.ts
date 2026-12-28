@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CARD_MAP } from '../data/cards';
+import { AI_DECK_NYMPHA_CONTROL_30, CARD_MAP, DEFAULT_PLAYER_DECK_30 } from '../data/cards';
 import { createInitialGameState, resolveAttack } from './engine';
 import {
   CALLOUT_READ_TIMING,
@@ -48,7 +48,7 @@ test('computeCollisionVector aims from attacker center toward target center with
 });
 
 test('buildAttackSequence creates single direct Core step when enemy lane is empty using Vida metric', () => {
-  const state = createInitialGameState([], []);
+  const state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30);
   state.players.player.board = [makeBoardCreature('ignis_001', 0), null, null];
   state.players.ai.board = [null, null, null];
 
@@ -73,7 +73,7 @@ test('buildAttackSequence creates single direct Core step when enemy lane is emp
 });
 
 test('buildAttackSequence builds ordered 1 -> 2 -> 3 sequential hits with linked targetCard and passives', () => {
-  const state = createInitialGameState([], []);
+  const state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30);
   state.players.player.board = [makeBoardCreature('ignis_009', 0), null, null]; // Stage III full sweep + solar_surge
   state.players.ai.board = [
     makeBoardCreature('nympha_001', 0),
@@ -115,7 +115,7 @@ test('buildAttackSequence builds ordered 1 -> 2 -> 3 sequential hits with linked
 });
 
 test('buildAttackSequence links Casca Ancestral defense reaction, Instinto Predador, and 50% rule', () => {
-  const state = createInitialGameState([], []);
+  const state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30);
   state.players.player.board = [makeBoardCreature('ignis_001', 0), null, null];
   const woundedTarget = makeBoardCreature('ignis_007', 0); // obsidian_shell (Carapaça de Magma)
   woundedTarget.damageTaken = 1;
@@ -200,7 +200,7 @@ test('buildContinuousFlightTimeline builds a single monotonic curved keyframe tr
 });
 
 test('buildAttackSequence tags hidden attacker and hidden defender reveal effects', () => {
-  const state = createInitialGameState([], []);
+  const state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30);
   const hiddenAtk = { ...makeBoardCreature('ignis_001', 0), revealed: false };
   const hiddenDef = { ...makeBoardCreature('nympha_001', 0), revealed: false };
   state.players.player.board = [hiddenAtk, null, null];

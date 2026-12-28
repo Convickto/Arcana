@@ -349,13 +349,13 @@ export default function App() {
   const activeNav = NAV_ITEMS.find((n) => n.id === screen);
 
   return (
-    <div className="min-h-[100dvh] bg-[#0B0E14] text-[#F3EFE6] flex flex-col">
-      {/* Compact mobile top app bar (< md) + clean 3-zone desktop header (md+) */}
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-white/10 bg-[#0C1018]/95 backdrop-blur-md px-4 sm:px-6 h-[54px] pt-safe">
+    <div className="min-h-[100dvh] bg-[#090B10] text-[#F5EFE3] flex flex-col">
+      {/* Compact mobile top app bar (< md) + clean 3-zone forged obsidian-brass desktop header (md+) */}
+      <header className="arcana-hud-rail sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-[#D8A756]/28 px-4 sm:px-6 h-[56px] pt-safe">
         <button
           type="button"
           onClick={() => setScreen('title')}
-          className="font-display text-base sm:text-lg font-bold tracking-[0.18em] text-[#F6F0E4] whitespace-nowrap shrink-0 min-h-[44px] flex items-center hover:text-[#F4D38B] transition-colors"
+          className="font-display text-base sm:text-lg font-extrabold tracking-[0.2em] text-[#F8F0DC] whitespace-nowrap shrink-0 min-h-[44px] flex items-center hover:text-[#F6D68B] transition-colors"
         >
           ARCANA
         </button>
@@ -388,14 +388,14 @@ export default function App() {
             type="button"
             onClick={() => setHistoryOpen(true)}
             aria-label={authUser ? 'Conta sincronizada e histórico' : 'Entrar com Google e histórico'}
-            className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#141A26] text-[#D8D1C3] hover:border-[#D4A359]/70 hover:text-[#F4D38B] transition-colors"
+            className="arcana-iron-btn flex h-9 w-9 items-center justify-center rounded-md border border-[#D8B474]/30 text-[#E6DAC2] hover:border-[#E7BE70] hover:text-[#FFE3A0] transition-colors"
           >
             {authUser ? <Cloud className="h-4 w-4 text-[#7FE0A1]" /> : <History className="h-4 w-4" />}
           </button>
           <button
             type="button"
             onClick={() => startLocalMatch()}
-            className="rounded-md bg-[#D4A359] px-3.5 sm:px-4 h-9 sm:py-2 text-xs font-semibold text-[#0B0E14] hover:bg-[#E4B870] transition-colors whitespace-nowrap shrink-0"
+            className="arcana-brass-cta rounded-md border border-[#FFE4A0]/70 px-4 h-9 font-display text-xs font-bold tracking-[0.06em] transition-transform active:scale-[0.97] whitespace-nowrap shrink-0"
           >
             Jogar
           </button>
@@ -426,7 +426,7 @@ export default function App() {
       {/* Fixed Bottom Tab Bar for Mobile Thumb Navigation (<= 15% cap with compact top header) */}
       <nav
         aria-label="Navegação principal"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-4 border-t border-white/10 bg-[#0C1018]/96 backdrop-blur-md pb-safe"
+        className="arcana-dock-rail md:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-4 border-t border-[#D8A756]/32 pb-safe"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;

@@ -87,6 +87,34 @@ test('all 8 Astris evolution transitions (astris_001 -> astris_009) have MP4 evo
   }
 });
 
+test('all 9 Astris lineage cards have unique attack animation videoPath with videoCropTop only on astris_001', () => {
+  const astrisCards = CARD_CATALOG.filter((c) => c.lineage === 'astris');
+  assert.equal(astrisCards.length, 9, 'Expected 9 Astris lineage cards');
+  const videoPaths = new Set<string>();
+  for (const id of [
+    'astris_001',
+    'astris_002',
+    'astris_003',
+    'astris_004',
+    'astris_005',
+    'astris_006',
+    'astris_007',
+    'astris_008',
+    'astris_009'
+  ]) {
+    const card = astrisCards.find((c) => c.id === id);
+    assert.ok(card, `Missing card ${id}`);
+    assert.ok(card.videoPath?.endsWith('.mp4'), `${id} should have an .mp4 videoPath`);
+    videoPaths.add(card.videoPath!);
+    if (id === 'astris_001') {
+      assert.equal(card.videoCropTop, true, 'astris_001 should crop top-left watermark');
+    } else {
+      assert.equal(Boolean(card.videoCropTop), false, `${id} should remain uncropped (no watermark)`);
+    }
+  }
+  assert.equal(videoPaths.size, 9, 'Expected 9 unique Astris attack videos');
+});
+
 test('all 4 new elemental lineages (terra, zephyr, sylva, astris) have 9 complete cards each with valid evolution links', () => {
   const byId = new Map(CARD_CATALOG.map((c) => [c.id, c]));
   for (const [lineage, element] of [

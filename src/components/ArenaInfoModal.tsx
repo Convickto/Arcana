@@ -266,13 +266,13 @@ export function ArenaInfoModal({
                 <div className="rounded-xl border border-white/10 bg-[#141A26] p-3 space-y-1">
                   <div className="font-semibold text-[#F4D38B]">Mão de {view.handSize} Cartas & Descarte/Troca</div>
                   <p className="text-[#CFC8BB] leading-relaxed">
-                    No início de cada turno sua mão é completada até <strong>{view.handSize} cartas</strong>. Ao selecionar uma carta na mão você pode <strong>Jogar</strong> (custo da carta), <strong>Descartar (1 Energia)</strong> ou <strong>Trocar (2 Energia)</strong> para não travar com magias e relíquias.
+                    No início de cada turno sua mão é completada até <strong>{view.handSize} cartas</strong>. Uma vez por turno você pode <strong>Trocar (Grátis)</strong> por 1 carta aleatória na hora (sem poder descartá-la neste turno), ou <strong>Descartar (+custo⚡)</strong> para recuperar o custo em energia e escolher 1 entre 3 cartas do grimório para sacar na próxima rodada.
                   </p>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-[#141A26] p-3 space-y-1">
-                  <div className="font-semibold text-[#F4D38B]">Evolução Direta & Fadiga</div>
+                  <div className="font-semibold text-[#F4D38B]">Evolução Direta & Fim de Grimório</div>
                   <p className="text-[#CFC8BB] leading-relaxed">
-                    Estágios II (5 Energia) e III (7 Energia) ficam fora do deck e evoluem após 1 turno em campo, preservando dano e relíquias. Com o grimório vazio, cada compra faltante causa 1 de dano ao próprio Núcleo.
+                    Estágios II (5 Energia) e III (7 Energia) ficam fora do deck e evoluem após 1 turno em campo, preservando dano e relíquias. Criaturas abatidas (DEF 0) saem da mesa e não podem evoluir nem atacar. Se um jogador ficar sem cartas para comprar ou em jogo, perde imediatamente.
                   </p>
                 </div>
                 <div className="sm:col-span-2 flex items-center gap-3 rounded-xl border border-[#D4A359]/30 bg-[#141A26] p-3">

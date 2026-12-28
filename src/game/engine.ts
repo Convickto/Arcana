@@ -3,9 +3,8 @@ import { getElementalModifier } from '../data/elements';
 import { computeSequentialHitRawDamage, resolvePrimaryTargetSlot } from './combatPreview';
 import {
   DEFAULT_HAND_SIZE,
-  DISCARD_CARD_COST,
+  DISCARD_OFFER_COUNT,
   HIDDEN_CARD_ID,
-  SWAP_CARD_COST,
   normalizeHandSize,
   type BotDifficulty,
   type FilteredBoardCreature,
@@ -49,6 +48,11 @@ export interface PlayerState {
   hand: string[];
   discard: string[];
   board: (BoardCreature | null)[]; // length 3
+  usedDiscardThisTurn: boolean;
+  usedSwapThisTurn: boolean;
+  swappedHandIndex: number | null;
+  pendingDiscardOptions: string[] | null;
+  reservedNextDrawCardId: string | null;
 }
 
 export interface CombatEvent {
@@ -69,6 +73,7 @@ export interface GameState {
   activeSide: Side;
   phase: TurnPhase;
   status: 'playing' | 'victory' | 'defeat';
+  endReason?: 'core_zero' | 'deck_empty' | 'surrender' | 'disconnect_timeout';
   players: Record<Side, PlayerState>;
   log: CombatEvent[];
   nextEventId: number;
@@ -110,19 +115,18 @@ function makeEvent(
 function drawCard(state: GameState, side: Side, count: number = 1): void {
   const p = state.players[side];
   for (let i = 0; i < count; i++) {
+    if (state.status !== 'playing') return;
     if (p.deck.length === 0) {
-      // Fatigue rule: take 1 core damage when deck runs dry
-      p.coreHp = Math.max(0, p.coreHp - 1);
+      // Deck-out rule: running out of cards to draw ends the match immediately,
+      // even if the player's Core is still at full HP.
+      state.status = side === 'player' ? 'defeat' : 'victory';
+      state.endReason = 'deck_empty';
       makeEvent(state, {
-        kind: 'damage',
-        side,
-        targetSide: side,
-        targetSlot: 'core',
-        amount: 1,
-        text: `${p.name} está sem cartas no grimório (-1 vida no Núcleo).`
+        kind: 'win',
+        side: side === 'player' ? 'ai' : 'player',
+        text: `${p.name} ficou sem cartas para comprar e perdeu o duelo.`
       });
-      checkVictory(state);
-      continue;
+      return;
     }
     const cardId = p.deck.shift()!;
     if (p.hand.length < MAX_HAND_SIZE) {
@@ -160,7 +164,12 @@ export function createInitialGameState(
         deck: shuffleWithRng(playerDeckIds, rng),
         hand: [],
         discard: [],
-        board: [null, null, null]
+        board: [null, null, null],
+        usedDiscardThisTurn: false,
+        usedSwapThisTurn: false,
+        swappedHandIndex: null,
+        pendingDiscardOptions: null,
+        reservedNextDrawCardId: null
       },
       ai: {
         id: 'ai',
@@ -172,7 +181,12 @@ export function createInitialGameState(
         deck: shuffleWithRng(aiDeckIds, rng),
         hand: [],
         discard: [],
-        board: [null, null, null]
+        board: [null, null, null],
+        usedDiscardThisTurn: false,
+        usedSwapThisTurn: false,
+        swappedHandIndex: null,
+        pendingDiscardOptions: null,
+        reservedNextDrawCardId: null
       }
     },
     log: [],
@@ -316,7 +330,7 @@ export function createPlayerView(
     roomCode?: string;
     turnDeadlineMs?: number;
     opponentConnected?: boolean;
-    endReason?: 'core_zero' | 'surrender' | 'disconnect_timeout';
+    endReason?: 'core_zero' | 'deck_empty' | 'surrender' | 'disconnect_timeout';
   }
 ): FilteredGameView {
   const other: Side = seat === 'player' ? 'ai' : 'player';
@@ -350,7 +364,12 @@ export function createPlayerView(
       hand: [...me.hand],
       discardCount: me.discard.length,
       discard: [...me.discard],
-      board: me.board.map((c) => toFilteredCreature(c, false))
+      board: me.board.map((c) => toFilteredCreature(c, false)),
+      usedDiscardThisTurn: me.usedDiscardThisTurn,
+      usedSwapThisTurn: me.usedSwapThisTurn,
+      swappedHandIndex: me.swappedHandIndex,
+      pendingDiscardOptions: me.pendingDiscardOptions ? [...me.pendingDiscardOptions] : null,
+      reservedNextDrawCardId: me.reservedNextDrawCardId
     },
     opponent: {
       id: other,
@@ -363,13 +382,15 @@ export function createPlayerView(
       handCount: opp.hand.length,
       discardCount: opp.discard.length,
       discard: [...opp.discard],
-      board: opp.board.map((c) => toFilteredCreature(c, true))
+      board: opp.board.map((c) => toFilteredCreature(c, true)),
+      hasReservedNextDraw: Boolean(opp.reservedNextDrawCardId),
+      hasPendingDiscardPick: Boolean(opp.pendingDiscardOptions && opp.pendingDiscardOptions.length > 0)
     },
     log: state.log.map((ev) => mapEventForSeat(ev, seat)),
     turnDeadlineMs: meta?.turnDeadlineMs,
     opponentConnected: meta?.opponentConnected ?? true,
     myEvolutions: seat === 'player' ? state.stats.playerEvolutions : state.stats.aiEvolutions,
-    endReason: meta?.endReason
+    endReason: meta?.endReason ?? state.endReason
   };
 }
 
@@ -457,20 +478,34 @@ export function cloneState(state: GameState): GameState {
         deck: [...state.players.player.deck],
         hand: [...state.players.player.hand],
         discard: [...state.players.player.discard],
-        board: state.players.player.board.map((c) => (c ? { ...c, relics: [...c.relics], evolutionHistory: [...c.evolutionHistory] } : null))
+        board: state.players.player.board.map((c) => (c ? { ...c, relics: [...c.relics], evolutionHistory: [...c.evolutionHistory] } : null)),
+        pendingDiscardOptions: state.players.player.pendingDiscardOptions ? [...state.players.player.pendingDiscardOptions] : null
       },
       ai: {
         ...state.players.ai,
         deck: [...state.players.ai.deck],
         hand: [...state.players.ai.hand],
         discard: [...state.players.ai.discard],
-        board: state.players.ai.board.map((c) => (c ? { ...c, relics: [...c.relics], evolutionHistory: [...c.evolutionHistory] } : null))
+        board: state.players.ai.board.map((c) => (c ? { ...c, relics: [...c.relics], evolutionHistory: [...c.evolutionHistory] } : null)),
+        pendingDiscardOptions: state.players.ai.pendingDiscardOptions ? [...state.players.ai.pendingDiscardOptions] : null
       }
     },
     log: [...state.log],
     stats: { ...state.stats },
     discoveredInMatch: [...state.discoveredInMatch]
   };
+}
+
+function removeHandCard(player: PlayerState, index: number): string {
+  const [removed] = player.hand.splice(index, 1);
+  if (player.swappedHandIndex !== null) {
+    if (player.swappedHandIndex === index) {
+      player.swappedHandIndex = null;
+    } else if (player.swappedHandIndex > index) {
+      player.swappedHandIndex -= 1;
+    }
+  }
+  return removed;
 }
 
 export function getCreatureAttack(c: BoardCreature): number {
@@ -483,6 +518,20 @@ export function getCreatureMaxDef(c: BoardCreature): number {
 
 export function getCreatureCurrentDef(c: BoardCreature): number {
   return Math.max(0, getCreatureMaxDef(c) - c.damageTaken);
+}
+
+export function isCreatureDefeated(c: BoardCreature): boolean {
+  return c.currentDef <= 0 || getCreatureCurrentDef(c) <= 0;
+}
+
+export function hasNoCardsLeft(p: PlayerState): boolean {
+  return (
+    p.deck.length === 0 &&
+    p.hand.length === 0 &&
+    (p.pendingDiscardOptions?.length ?? 0) === 0 &&
+    !p.reservedNextDrawCardId &&
+    p.board.every((c) => c === null)
+  );
 }
 
 export function canEvolveCreature(state: GameState, side: Side, slot: number): {
@@ -499,6 +548,9 @@ export function canEvolveCreature(state: GameState, side: Side, slot: number): {
   const creature = state.players[side].board[slot];
   if (!creature) {
     return { allowed: false, reason: 'Posição vazia.', options: [] };
+  }
+  if (isCreatureDefeated(creature)) {
+    return { allowed: false, reason: 'Criatura abatida (DEF 0) não pode evoluir.', options: [] };
   }
   const def = CARD_MAP[creature.cardId];
   const evolutionIds = def?.evolutions ?? [];
@@ -520,6 +572,7 @@ export function checkVictory(state: GameState): void {
   if (state.players.ai.coreHp <= 0) {
     state.players.ai.coreHp = 0;
     state.status = 'victory';
+    state.endReason = 'core_zero';
     makeEvent(state, {
       kind: 'win',
       side: 'player',
@@ -528,10 +581,27 @@ export function checkVictory(state: GameState): void {
   } else if (state.players.player.coreHp <= 0) {
     state.players.player.coreHp = 0;
     state.status = 'defeat';
+    state.endReason = 'core_zero';
     makeEvent(state, {
       kind: 'win',
       side: 'ai',
       text: 'Derrota. Seu Núcleo chegou a zero.'
+    });
+  } else if (hasNoCardsLeft(state.players.ai)) {
+    state.status = 'victory';
+    state.endReason = 'deck_empty';
+    makeEvent(state, {
+      kind: 'win',
+      side: 'player',
+      text: `Vitória! ${state.players.ai.name} ficou sem cartas.`
+    });
+  } else if (hasNoCardsLeft(state.players.player)) {
+    state.status = 'defeat';
+    state.endReason = 'deck_empty';
+    makeEvent(state, {
+      kind: 'win',
+      side: 'ai',
+      text: 'Derrota. Você ficou sem cartas.'
     });
   }
 }
@@ -566,7 +636,7 @@ export function summonCreature(
   }
 
   player.energy -= card.cost;
-  player.hand.splice(handIndex, 1);
+  removeHandCard(player, handIndex);
 
   const creature: BoardCreature = {
     instanceId: `c_${state.nextInstanceId++}`,
@@ -613,6 +683,7 @@ export function evolveCreature(
   targetCardId: string
 ): { state: GameState; ok: boolean; error?: string } {
   const state = cloneState(inputState);
+  resolveDeaths(state, side);
   const check = canEvolveCreature(state, side, slot);
   if (!check.allowed) {
     return { state, ok: false, error: check.reason };
@@ -626,7 +697,10 @@ export function evolveCreature(
     return { state, ok: false, error: `Energia insuficiente (custa ${target.cost}).` };
   }
 
-  const creature = player.board[slot]!;
+  const creature = player.board[slot];
+  if (!creature || isCreatureDefeated(creature)) {
+    return { state, ok: false, error: 'Criatura abatida (DEF 0) não pode evoluir.' };
+  }
   const previousName = CARD_MAP[creature.cardId]?.name ?? creature.cardId;
 
   player.energy -= target.cost;
@@ -661,12 +735,14 @@ export function evolveCreature(
   // Trigger evolution-entry talents
   if (target.talent === 'spirit_link') {
     drawCard(state, side, 1);
-    makeEvent(state, {
-      kind: 'draw',
-      side,
-      slot,
-      text: `Elo Espiritual: ${player.name} comprou 1 carta.`
-    });
+    if (state.status === 'playing') {
+      makeEvent(state, {
+        kind: 'draw',
+        side,
+        slot,
+        text: `Elo Espiritual: ${player.name} comprou 1 carta.`
+      });
+    }
   } else if (target.talent === 'mist_veil') {
     player.coreHp = Math.min(player.maxCoreHp, player.coreHp + 2);
     makeEvent(state, {
@@ -689,6 +765,7 @@ export function equipRelic(
   slot: number
 ): { state: GameState; ok: boolean; error?: string } {
   const state = cloneState(inputState);
+  resolveDeaths(state, side);
   if (state.status !== 'playing' || state.activeSide !== side) {
     return { state, ok: false, error: 'Aguarde seu turno.' };
   }
@@ -702,15 +779,15 @@ export function equipRelic(
     return { state, ok: false, error: 'Selecione uma relíquia.' };
   }
   const target = player.board[slot];
-  if (!target) {
-    return { state, ok: false, error: 'Escolha uma criatura aliada.' };
+  if (!target || isCreatureDefeated(target)) {
+    return { state, ok: false, error: 'Escolha uma criatura aliada viva.' };
   }
   if (player.energy < card.cost) {
     return { state, ok: false, error: 'Energia insuficiente.' };
   }
 
   player.energy -= card.cost;
-  player.hand.splice(handIndex, 1);
+  removeHandCard(player, handIndex);
   target.relics.push(card.id);
   applyRelicEffect(target, card.relicEffect);
   target.currentDef = getCreatureCurrentDef(target);
@@ -766,6 +843,7 @@ export function castSpell(
   targetSlot?: number
 ): { state: GameState; ok: boolean; error?: string } {
   const state = cloneState(inputState);
+  purgeDefeatedCreatures(state);
   if (state.status !== 'playing' || state.activeSide !== side) {
     return { state, ok: false, error: 'Aguarde seu turno.' };
   }
@@ -787,7 +865,7 @@ export function castSpell(
   switch (card.spellEffect) {
     case 'direct_damage_2': {
       player.energy -= card.cost;
-      player.hand.splice(handIndex, 1);
+      removeHandCard(player, handIndex);
       player.discard.push(card.id);
       const tSlot = targetSlot !== undefined ? targetSlot : enemy.board.findIndex((c) => c !== null);
       if (tSlot >= 0 && enemy.board[tSlot]) {
@@ -832,7 +910,7 @@ export function castSpell(
     }
     case 'aoe_ember_1': {
       player.energy -= card.cost;
-      player.hand.splice(handIndex, 1);
+      removeHandCard(player, handIndex);
       player.discard.push(card.id);
       for (let i = 0; i < BOARD_SLOTS; i++) {
         const enemyCreature = enemy.board[i];
@@ -869,7 +947,7 @@ export function castSpell(
         return { state, ok: false, error: 'Precisa de uma criatura aliada em campo.' };
       }
       player.energy -= card.cost;
-      player.hand.splice(handIndex, 1);
+      removeHandCard(player, handIndex);
       player.discard.push(card.id);
       const ally = player.board[slot]!;
       ally.tempAttackBonus += 2;
@@ -892,7 +970,7 @@ export function castSpell(
         return { state, ok: false, error: 'Escolha uma criatura aliada.' };
       }
       player.energy -= card.cost;
-      player.hand.splice(handIndex, 1);
+      removeHandCard(player, handIndex);
       player.discard.push(card.id);
       const creature = player.board[slot]!;
       const healed = Math.min(3, creature.damageTaken);
@@ -913,7 +991,7 @@ export function castSpell(
     }
     case 'tide_shield_2': {
       player.energy -= card.cost;
-      player.hand.splice(handIndex, 1);
+      removeHandCard(player, handIndex);
       player.discard.push(card.id);
       player.coreHp = Math.min(player.maxCoreHp, player.coreHp + 2);
       const slot = targetSlot !== undefined && player.board[targetSlot] ? targetSlot : player.board.findIndex((c) => c !== null);
@@ -939,14 +1017,16 @@ export function castSpell(
     }
     case 'cleanse_and_draw': {
       player.energy -= card.cost;
-      player.hand.splice(handIndex, 1);
+      removeHandCard(player, handIndex);
       player.discard.push(card.id);
       drawCard(state, side, 2);
-      makeEvent(state, {
-        kind: 'draw',
-        side,
-        text: `${card.name}: ${player.name} comprou 2 cartas.`
-      });
+      if (state.status === 'playing') {
+        makeEvent(state, {
+          kind: 'draw',
+          side,
+          text: `${card.name}: ${player.name} comprou 2 cartas.`
+        });
+      }
       break;
     }
     default:
@@ -957,6 +1037,7 @@ export function castSpell(
     state.stats.playerCardsPlayed += 1;
     if (!state.discoveredInMatch.includes(card.id)) state.discoveredInMatch.push(card.id);
   }
+  checkVictory(state);
   return { state, ok: true };
 }
 
@@ -985,7 +1066,7 @@ function resolveDeaths(state: GameState, side: Side): number {
   let killed = 0;
   for (let i = 0; i < BOARD_SLOTS; i++) {
     const c = player.board[i];
-    if (c && getCreatureCurrentDef(c) <= 0) {
+    if (c && isCreatureDefeated(c)) {
       player.discard.push(c.cardId, ...c.relics);
       const name = CARD_MAP[c.cardId]?.name ?? c.cardId;
       player.board[i] = null;
@@ -999,14 +1080,23 @@ function resolveDeaths(state: GameState, side: Side): number {
       });
     }
   }
+  if (killed > 0) {
+    checkVictory(state);
+  }
   return killed;
+}
+
+function purgeDefeatedCreatures(state: GameState): void {
+  resolveDeaths(state, 'player');
+  resolveDeaths(state, 'ai');
 }
 
 export function discardCardFromHand(
   inputState: GameState,
   side: Side,
-  handIndex: number
-): { state: GameState; ok: boolean; error?: string; discardedCardId?: string } {
+  handIndex: number,
+  rng: () => number = Math.random
+): { state: GameState; ok: boolean; error?: string; discardedCardId?: string; energyGained?: number; offeredCardIds?: string[] } {
   const state = cloneState(inputState);
   if (state.status !== 'playing' || state.activeSide !== side) {
     return { state, ok: false, error: 'Aguarde seu turno.' };
@@ -1015,27 +1105,148 @@ export function discardCardFromHand(
     return { state, ok: false, error: 'Descartes ocorrem antes do combate.' };
   }
   const player = state.players[side];
+  if (player.pendingDiscardOptions && player.pendingDiscardOptions.length > 0) {
+    return { state, ok: false, error: 'Escolha primeiro 1 das cartas reveladas do grimório.' };
+  }
+  if (player.usedDiscardThisTurn) {
+    return { state, ok: false, error: 'Você já descartou uma carta neste turno (limite: 1x/turno).' };
+  }
   const cardId = player.hand[handIndex];
   const card = cardId ? CARD_MAP[cardId] : undefined;
   if (!card) {
     return { state, ok: false, error: 'Carta inválida.' };
   }
-  if (player.energy < DISCARD_CARD_COST) {
-    return { state, ok: false, error: `Energia insuficiente para descartar (custa ${DISCARD_CARD_COST}).` };
+  if (player.swappedHandIndex === handIndex) {
+    return { state, ok: false, error: 'A carta recebida na troca não pode ser descartada neste turno.' };
   }
 
-  player.energy -= DISCARD_CARD_COST;
-  player.hand.splice(handIndex, 1);
+  const prevEnergy = player.energy;
+  player.energy = Math.min(MAX_ENERGY_CAP, player.energy + card.cost);
+  const energyGained = player.energy - prevEnergy;
+  removeHandCard(player, handIndex);
   player.discard.push(card.id);
+  player.usedDiscardThisTurn = true;
+
+  const gainLabel =
+    energyGained > 0
+      ? `+${energyGained} Energia`
+      : energyGained === 0 && card.cost > 0
+        ? 'energia no máximo'
+        : '+0 Energia';
+
+  checkVictory(state);
+  if (state.status !== 'playing') {
+    makeEvent(state, {
+      kind: 'discard',
+      side,
+      amount: energyGained,
+      text: `${player.name} descartou ${card.name} (${gainLabel}).`
+    });
+    return { state, ok: true, discardedCardId: card.id, energyGained };
+  }
+
+  let offeredCardIds: string[] = [];
+  if (player.deck.length > 0) {
+    const shuffled = shuffleWithRng(player.deck, rng);
+    const takeCount = Math.min(DISCARD_OFFER_COUNT, shuffled.length);
+    offeredCardIds = shuffled.slice(0, takeCount);
+    player.deck = shuffled.slice(takeCount);
+    player.pendingDiscardOptions = offeredCardIds;
+    makeEvent(state, {
+      kind: 'discard',
+      side,
+      amount: energyGained,
+      text: `${player.name} descartou ${card.name} (${gainLabel}) — escolha 1 de ${offeredCardIds.length} cartas para a próxima rodada.`,
+      hiddenText: `${player.name} descartou ${card.name} (${gainLabel}) e prepara uma escolha no grimório.`
+    });
+  } else {
+    makeEvent(state, {
+      kind: 'discard',
+      side,
+      amount: energyGained,
+      text: `${player.name} descartou ${card.name} (${gainLabel}).`
+    });
+  }
+
+  return { state, ok: true, discardedCardId: card.id, energyGained, offeredCardIds };
+}
+
+export function resolveDiscardPick(
+  inputState: GameState,
+  side: Side,
+  optionIndex: number,
+  rng: () => number = Math.random
+): { state: GameState; ok: boolean; error?: string; chosenCardId?: string } {
+  const state = cloneState(inputState);
+  if (state.status !== 'playing' || state.activeSide !== side) {
+    return { state, ok: false, error: 'Aguarde seu turno.' };
+  }
+  const player = state.players[side];
+  const options = player.pendingDiscardOptions;
+  if (!options || options.length === 0) {
+    return { state, ok: false, error: 'Nenhuma escolha de descarte pendente.' };
+  }
+  if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= options.length) {
+    return { state, ok: false, error: 'Opção de carta inválida.' };
+  }
+
+  const chosenCardId = options[optionIndex];
+  const returned = options.filter((_, idx) => idx !== optionIndex);
+  player.deck = shuffleWithRng([...player.deck, ...returned], rng);
+  player.pendingDiscardOptions = null;
+  player.reservedNextDrawCardId = chosenCardId;
+  if (side === 'player' && !state.discoveredInMatch.includes(chosenCardId)) {
+    state.discoveredInMatch.push(chosenCardId);
+  }
+  const chosenName = CARD_MAP[chosenCardId]?.name ?? chosenCardId;
 
   makeEvent(state, {
-    kind: 'discard',
+    kind: 'draw',
     side,
-    amount: DISCARD_CARD_COST,
-    text: `${player.name} descartou ${card.name} (-${DISCARD_CARD_COST} Energia).`
+    text: `${player.name} reservou ${chosenName} para sacar na próxima rodada.`,
+    hiddenText: `${player.name} reservou 1 carta oculta para sacar na próxima rodada.`
   });
 
-  return { state, ok: true, discardedCardId: card.id };
+  return { state, ok: true, chosenCardId };
+}
+
+function autoResolvePendingDiscard(state: GameState, side: Side, rng: () => number = Math.random): void {
+  const player = state.players[side];
+  if (!player.pendingDiscardOptions || player.pendingDiscardOptions.length === 0) return;
+  const chosenCardId = player.pendingDiscardOptions[0];
+  const returned = player.pendingDiscardOptions.slice(1);
+  player.deck = shuffleWithRng([...player.deck, ...returned], rng);
+  player.pendingDiscardOptions = null;
+  player.reservedNextDrawCardId = chosenCardId;
+}
+
+export function pickBestDiscardOptionForAi(state: GameState, side: Side): number {
+  const player = state.players[side];
+  const options = player.pendingDiscardOptions;
+  if (!options || options.length === 0) return 0;
+  const nextTurnBudget = Math.min(MAX_ENERGY_CAP, player.maxEnergy + 1);
+  let bestIdx = 0;
+  let bestScore = -999;
+  for (let i = 0; i < options.length; i++) {
+    const c = CARD_MAP[options[i]];
+    if (!c) continue;
+    let score = 0;
+    if (c.category === 'creature') {
+      score += 10 + (c.attack ?? 0) * 1.4 + (c.defense ?? 0) * 1.2;
+      if (c.cost <= nextTurnBudget) score += 5;
+    } else if (c.category === 'spell') {
+      score += 6;
+      if (c.spellEffect === 'direct_damage_2' || c.spellEffect === 'aoe_ember_1') score += 3;
+      if (c.cost <= nextTurnBudget) score += 2;
+    } else {
+      score += player.board.some(Boolean) ? 5 : 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 }
 
 export function swapCardInHand(
@@ -1051,35 +1262,44 @@ export function swapCardInHand(
     return { state, ok: false, error: 'Trocas de carta ocorrem antes do combate.' };
   }
   const player = state.players[side];
+  if (player.pendingDiscardOptions && player.pendingDiscardOptions.length > 0) {
+    return { state, ok: false, error: 'Escolha primeiro 1 das cartas reveladas do grimório.' };
+  }
+  if (player.usedSwapThisTurn) {
+    return { state, ok: false, error: 'Você já trocou uma carta neste turno (limite: 1x/turno).' };
+  }
   const cardId = player.hand[handIndex];
   const card = cardId ? CARD_MAP[cardId] : undefined;
   if (!card) {
     return { state, ok: false, error: 'Carta inválida.' };
   }
+  if (player.swappedHandIndex === handIndex) {
+    return { state, ok: false, error: 'A carta recebida na troca não pode ser trocada novamente neste turno.' };
+  }
   if (player.deck.length === 0) {
     return { state, ok: false, error: 'Grimório vazio — use Descartar.' };
   }
-  if (player.energy < SWAP_CARD_COST) {
-    return { state, ok: false, error: `Energia insuficiente para trocar (custa ${SWAP_CARD_COST}).` };
-  }
 
-  player.energy -= SWAP_CARD_COST;
-  player.hand.splice(handIndex, 1);
+  removeHandCard(player, handIndex);
   player.discard.push(card.id);
+  player.usedSwapThisTurn = true;
 
   const beforeLen = player.hand.length;
   drawCard(state, side, 1);
   const drawnCardId = player.hand.length > beforeLen ? player.hand[player.hand.length - 1] : undefined;
+  if (drawnCardId !== undefined) {
+    player.swappedHandIndex = player.hand.length - 1;
+  }
   const drawnName = drawnCardId ? CARD_MAP[drawnCardId]?.name : undefined;
 
   makeEvent(state, {
     kind: 'discard',
     side,
-    amount: SWAP_CARD_COST,
+    amount: 0,
     text: drawnName
-      ? `${player.name} trocou ${card.name} por ${drawnName} (-${SWAP_CARD_COST} Energia).`
-      : `${player.name} trocou ${card.name} por uma nova carta (-${SWAP_CARD_COST} Energia).`,
-    hiddenText: `${player.name} trocou ${card.name} por uma carta oculta (-${SWAP_CARD_COST} Energia).`
+      ? `${player.name} trocou ${card.name} por ${drawnName} (Grátis).`
+      : `${player.name} trocou ${card.name} por uma nova carta (Grátis).`,
+    hiddenText: `${player.name} trocou ${card.name} por uma carta oculta (Grátis).`
   });
 
   return { state, ok: true, discardedCardId: card.id, drawnCardId };
@@ -1089,6 +1309,7 @@ export function enterCombatPhase(inputState: GameState): GameState {
   const state = cloneState(inputState);
   if (state.status !== 'playing') return state;
   if (state.phase === 'combat') return state;
+  autoResolvePendingDiscard(state, state.activeSide);
   state.phase = 'combat';
   makeEvent(state, {
     kind: 'phase',
@@ -1113,12 +1334,17 @@ export function resolveAttack(
   explicitTargetSlot?: number
 ): { state: GameState; ok: boolean; error?: string; damageDealt: number; retaliation: number; mod: number; chainHits: ChainHit[] } {
   const state = cloneState(inputState);
+  purgeDefeatedCreatures(state);
   if (state.status !== 'playing' || state.activeSide !== side) {
     return { state, ok: false, error: 'Aguarde seu turno.', damageDealt: 0, retaliation: 0, mod: 0, chainHits: [] };
   }
   const attacker = state.players[side].board[attackerSlot];
   if (!attacker) {
-    return { state, ok: false, error: 'Posição vazia.', damageDealt: 0, retaliation: 0, mod: 0, chainHits: [] };
+    return { state, ok: false, error: 'Posição vazia ou criatura abatida.', damageDealt: 0, retaliation: 0, mod: 0, chainHits: [] };
+  }
+  if (isCreatureDefeated(attacker)) {
+    resolveDeaths(state, side);
+    return { state, ok: false, error: 'Criatura abatida (DEF 0) não pode atacar.', damageDealt: 0, retaliation: 0, mod: 0, chainHits: [] };
   }
   if (attacker.hasAttackedThisTurn) {
     return { state, ok: false, error: 'Esta criatura já atacou neste turno.', damageDealt: 0, retaliation: 0, mod: 0, chainHits: [] };
@@ -1321,7 +1547,8 @@ export function resolveAllPendingAttacks(
   inputState: GameState,
   side: Side
 ): { state: GameState; attacksResolved: number } {
-  let state = inputState;
+  let state = cloneState(inputState);
+  purgeDefeatedCreatures(state);
   let attacksResolved = 0;
   if (state.status !== 'playing' || state.activeSide !== side) {
     return { state, attacksResolved };
@@ -1329,7 +1556,7 @@ export function resolveAllPendingAttacks(
   for (let slot = 0; slot < BOARD_SLOTS; slot++) {
     if (state.status !== 'playing') break;
     const creature = state.players[side].board[slot];
-    if (!creature || creature.hasAttackedThisTurn) continue;
+    if (!creature || creature.hasAttackedThisTurn || isCreatureDefeated(creature)) continue;
     const res = resolveAttack(state, side, slot);
     if (res.ok) {
       state = res.state;
@@ -1345,6 +1572,7 @@ export function endTurn(inputState: GameState): GameState {
 
   const endingSide = state.activeSide;
   const endingPlayer = state.players[endingSide];
+  autoResolvePendingDiscard(state, endingSide);
 
   // End-of-turn relics & clear temporary bonuses
   for (let i = 0; i < BOARD_SLOTS; i++) {
@@ -1371,6 +1599,7 @@ export function endTurn(inputState: GameState): GameState {
   resolveDeaths(state, endingSide);
   const nextSidePreview: Side = endingSide === 'player' ? 'ai' : 'player';
   resolveDeaths(state, nextSidePreview);
+  if (state.status !== 'playing') return state;
 
   // Switch active side & increment turn when returning to player
   const nextSide: Side = endingSide === 'player' ? 'ai' : 'player';
@@ -1383,19 +1612,21 @@ export function endTurn(inputState: GameState): GameState {
   // Turn 1 defending side already received its Turn-1 maxEnergy=2 budget to deploy opening defense;
   // it keeps its remaining Turn-1 energy without extra accumulated energy.
   const nextPlayer = state.players[nextSide];
+  nextPlayer.usedDiscardThisTurn = false;
+  nextPlayer.usedSwapThisTurn = false;
+  nextPlayer.swappedHandIndex = null;
   const isTurn1DefendingSide = state.turn === 1 && nextSide === 'ai';
   if (!isTurn1DefendingSide) {
     nextPlayer.maxEnergy = Math.min(MAX_ENERGY_CAP, nextPlayer.maxEnergy + 1);
     nextPlayer.energy = nextPlayer.maxEnergy;
   }
 
+  resolveDeaths(state, nextSide);
+  if (state.status !== 'playing') return state;
+
   for (let i = 0; i < BOARD_SLOTS; i++) {
     const c = nextPlayer.board[i];
     if (!c) continue;
-    if (getCreatureCurrentDef(c) <= 0) {
-      nextPlayer.board[i] = null;
-      continue;
-    }
     c.turnsOnBoard += 1;
     c.hasAttackedThisTurn = false;
     c.evolvedThisTurn = false;
@@ -1448,18 +1679,44 @@ export function endTurn(inputState: GameState): GameState {
     }
   }
 
+  // Deliver any card reserved via previous turn's Discard Discover before drawing remaining cards
+  let reservedDelivered = false;
+  let reservedName: string | undefined;
+  if (nextPlayer.reservedNextDrawCardId) {
+    const reservedId = nextPlayer.reservedNextDrawCardId;
+    nextPlayer.reservedNextDrawCardId = null;
+    if (nextPlayer.hand.length < MAX_HAND_SIZE) {
+      nextPlayer.hand.push(reservedId);
+      if (nextSide === 'player' && !state.discoveredInMatch.includes(reservedId)) {
+        state.discoveredInMatch.push(reservedId);
+      }
+      reservedDelivered = true;
+      reservedName = CARD_MAP[reservedId]?.name ?? reservedId;
+      makeEvent(state, {
+        kind: 'draw',
+        side: nextSide,
+        amount: 1,
+        text: `Carta reservada recebida: ${reservedName}.`,
+        hiddenText: `${nextPlayer.name} recebeu sua carta reservada.`
+      });
+    } else {
+      nextPlayer.deck.unshift(reservedId);
+    }
+  }
+
   // Always complete player hand up to configured handSize (3, 4, or 5) each turn
   const refillCount = Math.max(0, state.targetHandSize - nextPlayer.hand.length);
   if (refillCount > 0) {
     drawCard(state, nextSide, refillCount);
-    if (state.status === 'playing') {
-      makeEvent(state, {
-        kind: 'draw',
-        side: nextSide,
-        amount: refillCount,
-        text: `${nextPlayer.name} completou a mão (+${refillCount} ${refillCount === 1 ? 'carta' : 'cartas'}, ${nextPlayer.hand.length}/${state.targetHandSize}).`
-      });
-    }
+    if (state.status !== 'playing') return state;
+    makeEvent(state, {
+      kind: 'draw',
+      side: nextSide,
+      amount: refillCount + (reservedDelivered ? 1 : 0),
+      text: reservedDelivered
+        ? `${nextPlayer.name} completou a mão (reservada + ${refillCount} ${refillCount === 1 ? 'carta' : 'cartas'}, ${nextPlayer.hand.length}/${state.targetHandSize}).`
+        : `${nextPlayer.name} completou a mão (+${refillCount} ${refillCount === 1 ? 'carta' : 'cartas'}, ${nextPlayer.hand.length}/${state.targetHandSize}).`
+    });
   }
 
   state.phase = 'summon';
@@ -1631,7 +1888,7 @@ function computeInicianteAction(state: GameState): AiActionStep {
   // Always attack with ready creatures: there is zero retaliation damage on your own turn
   for (let slot = 0; slot < BOARD_SLOTS; slot++) {
     const c = ai.board[slot];
-    if (!c || c.hasAttackedThisTurn) continue;
+    if (!c || c.hasAttackedThisTurn || isCreatureDefeated(c)) continue;
     const resolvedTarget = resolvePrimaryTargetSlot(player.board, slot);
     return { type: 'attack', slot, targetSlot: resolvedTarget ?? slot };
   }
@@ -1722,7 +1979,7 @@ function computeIntermediarioAction(state: GameState): AiActionStep {
 
   for (let slot = 0; slot < BOARD_SLOTS; slot++) {
     const c = ai.board[slot];
-    if (!c || c.hasAttackedThisTurn) continue;
+    if (!c || c.hasAttackedThisTurn || isCreatureDefeated(c)) continue;
     const resolvedTarget = resolvePrimaryTargetSlot(player.board, slot);
     return { type: 'attack', slot, targetSlot: resolvedTarget ?? slot };
   }
@@ -1740,16 +1997,19 @@ function pickStuckHandCycleAction(ai: PlayerState): AiActionStep | null {
     return null;
   }
 
-  // Board is empty and AI has no affordable creature — swap or discard a non-creature to cycle out of a dead hand
-  const deadIdx = ai.hand.findIndex((id) => {
+  // Board is empty and AI has no affordable creature — try free swap first, then energy-refunding discard
+  const deadIdx = ai.hand.findIndex((id, idx) => {
+    if (ai.swappedHandIndex === idx) return false;
     const c = CARD_MAP[id];
     return c?.category === 'relic' || (c?.category === 'spell' && (c.spellEffect === 'heal_creature_3' || c.spellEffect === 'buff_attack_2'));
   });
-  const targetIdx = deadIdx >= 0 ? deadIdx : 0;
-  if (ai.energy >= SWAP_CARD_COST && ai.deck.length > 0) {
+  const fallbackIdx = ai.hand.findIndex((_, idx) => ai.swappedHandIndex !== idx);
+  const targetIdx = deadIdx >= 0 ? deadIdx : fallbackIdx;
+  if (targetIdx < 0) return null;
+  if (!ai.usedSwapThisTurn && ai.deck.length > 0) {
     return { type: 'swap', handIndex: targetIdx };
   }
-  if (ai.energy >= DISCARD_CARD_COST) {
+  if (!ai.usedDiscardThisTurn && ai.swappedHandIndex !== targetIdx && !ai.pendingDiscardOptions) {
     return { type: 'discard', handIndex: targetIdx };
   }
   return null;
@@ -1760,7 +2020,7 @@ function findImmediateLethalAction(state: GameState): AiActionStep | null {
   const player = state.players.player;
   const enemyBoardEmpty = player.board.every((b) => b === null);
   const openReadySlots = enemyBoardEmpty
-    ? [0, 1, 2].filter((s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn)
+    ? [0, 1, 2].filter((s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn && !isCreatureDefeated(ai.board[s]!))
     : [];
 
   let boardCoreDmg = 0;
@@ -1994,7 +2254,7 @@ function computeAvancadoAction(state: GameState): AiActionStep {
   }
 
   // 8. Combat: open lanes first, then favorable/killing trades
-  const ready = [0, 1, 2].filter((s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn);
+  const ready = [0, 1, 2].filter((s) => ai.board[s] !== null && !ai.board[s]!.hasAttackedThisTurn && !isCreatureDefeated(ai.board[s]!));
   const openLane = ready.find((s) => player.board[s] === null);
   if (openLane !== undefined) {
     const resolved = resolvePrimaryTargetSlot(player.board, openLane);
@@ -2146,7 +2406,7 @@ function computeMestreAction(state: GameState): AiActionStep {
   const attackCandidates: Array<{ action: AiActionStep; score: number }> = [];
   for (let slot = 0; slot < BOARD_SLOTS; slot++) {
     const c = ai.board[slot];
-    if (!c || c.hasAttackedThisTurn) continue;
+    if (!c || c.hasAttackedThisTurn || isCreatureDefeated(c)) continue;
     const resolvedTarget = resolvePrimaryTargetSlot(player.board, slot);
     const opp = resolvedTarget !== null ? player.board[resolvedTarget] : null;
     if (!opp || resolvedTarget === null) {

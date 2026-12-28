@@ -10,6 +10,7 @@ import {
   mapEventForSeat,
   resolveAllPendingAttacks,
   resolveAttack,
+  resolveDiscardPick,
   summonCreature,
   swapCardInHand,
   type GameState,
@@ -572,7 +573,7 @@ interface StoredRoom {
     ai?: SeatRecord;
   };
   turnDeadlineMs?: number;
-  endReason?: 'core_zero' | 'surrender' | 'disconnect_timeout';
+  endReason?: 'core_zero' | 'deck_empty' | 'surrender' | 'disconnect_timeout';
 }
 
 /**
@@ -668,7 +669,7 @@ export class MatchRoom {
     if (saved.game.status === 'playing') {
       saved.game = endTurn(saved.game);
     } else {
-      saved.endReason = 'core_zero';
+      saved.endReason = saved.game.endReason ?? 'core_zero';
     }
     await this.scheduleTurnAlarm(saved);
     await this.persist();
@@ -878,6 +879,15 @@ export class MatchRoom {
         room.game = res.state;
         break;
       }
+      case 'PICK_DISCARD': {
+        const res = resolveDiscardPick(room.game, seat, action.optionIndex);
+        if (!res.ok) {
+          safeSend(ws, { type: 'ERROR', message: res.error ?? 'Escolha inválida.' });
+          return;
+        }
+        room.game = res.state;
+        break;
+      }
       case 'SWAP_CARD': {
         const res = swapCardInHand(room.game, seat, action.handIndex);
         if (!res.ok) {
@@ -916,7 +926,7 @@ export class MatchRoom {
     }
 
     if (room.game.status !== 'playing') {
-      room.endReason = 'core_zero';
+      room.endReason = room.game.endReason ?? 'core_zero';
       await this.scheduleTurnAlarm(room);
     }
 

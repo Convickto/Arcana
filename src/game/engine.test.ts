@@ -14,8 +14,10 @@ import {
   evolveCreature,
   endTurn,
   mapEventForSeat,
+  pickBestDiscardOptionForAi,
   resolveAllPendingAttacks,
   resolveAttack,
+  resolveDiscardPick,
   canEvolveCreature,
   equipRelic,
   getCreatureCurrentDef,
@@ -647,48 +649,118 @@ test('Configurable hand size (3, 4, 5) completes hand each turn and Turn-1 defen
   }
 });
 
-test('discardCardFromHand and swapCardInHand enforce costs/guards and help bot cycle dead hands', () => {
-  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+test('discardCardFromHand refunds full cost with 3-card discover pick and swapCardInHand is free 1x/turn with discard lock', () => {
+  const rng = deterministicRng();
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, rng, 4);
   state.players.player.hand = ['relic_001', 'spell_001', 'spell_003', 'ignis_001'];
-  state.players.player.deck = ['nympha_001', 'ignis_005'];
-  state.players.player.energy = 3;
+  state.players.player.deck = ['nympha_001', 'ignis_005', 'terra_001', 'aeris_001', 'ignis_001'];
+  state.players.player.energy = 2;
 
-  // Swap relic_001 (cost 2 energy -> 1 left, draws front deck card 'nympha_001')
+  // 1. Free swap (0 energy cost/refund), 1x/turn, marks newly drawn card as locked against discard
   const swapped = swapCardInHand(state, 'player', 0);
   assert.equal(swapped.ok, true);
   assert.equal(swapped.discardedCardId, 'relic_001');
   assert.equal(swapped.drawnCardId, 'nympha_001');
-  assert.equal(swapped.state.players.player.energy, 1);
+  assert.equal(swapped.state.players.player.energy, 2, 'Swap must neither cost nor refund energy');
+  assert.equal(swapped.state.players.player.usedSwapThisTurn, true);
+  assert.equal(swapped.state.players.player.swappedHandIndex, 3);
   assert.equal(swapped.state.players.player.discard.includes('relic_001'), true);
-  assert.equal(swapped.state.players.player.hand.includes('nympha_001'), true);
+  assert.equal(swapped.state.players.player.hand[3], 'nympha_001');
 
-  // Insufficient energy for swap (cost 2), but enough for discard (cost 1)
-  const swapFail = swapCardInHand(swapped.state, 'player', 0);
-  assert.equal(swapFail.ok, false);
+  // Cannot swap twice in the same turn
+  assert.equal(swapCardInHand(swapped.state, 'player', 0).ok, false);
 
-  const discarded = discardCardFromHand(swapped.state, 'player', 0);
+  // Cannot discard the card received via swap in the same turn (even after playing another card before it!)
+  assert.equal(discardCardFromHand(swapped.state, 'player', 3).ok, false);
+  const afterSummon = summonCreature(swapped.state, 'player', 2, 0); // summon ignis_001 from before swapped card
+  assert.equal(afterSummon.ok, true);
+  assert.equal(afterSummon.state.players.player.swappedHandIndex, 2, 'swappedHandIndex must shift down when an earlier card is removed');
+  assert.equal(discardCardFromHand(afterSummon.state, 'player', 2).ok, false, 'Swapped card stays locked after index shift');
+
+  // 2. Discard a different card (spell_001, cost 2) -> refunds full cost + reveals 3 deck options
+  const energyBefore = afterSummon.state.players.player.energy;
+  const spellCost = CARD_MAP['spell_001'].cost;
+  const deckCountBefore = afterSummon.state.players.player.deck.length;
+  const discarded = discardCardFromHand(afterSummon.state, 'player', 0, rng);
   assert.equal(discarded.ok, true);
-  assert.equal(discarded.state.players.player.energy, 0);
-  assert.equal(discarded.state.players.player.hand.length, 3);
+  assert.equal(discarded.energyGained, spellCost);
+  assert.equal(discarded.state.players.player.energy, energyBefore + spellCost);
+  assert.equal(discarded.state.players.player.usedDiscardThisTurn, true);
   assert.equal(discarded.state.players.player.discard.includes('spell_001'), true);
+  assert.equal(discarded.state.players.player.pendingDiscardOptions?.length, 3);
+  assert.equal(discarded.state.players.player.deck.length, deckCountBefore - 3);
 
-  // Combat phase rejects discard & swap
+  // Cannot discard a second time or swap while pick modal is pending
+  assert.equal(discardCardFromHand(discarded.state, 'player', 0, rng).ok, false);
+
+  // Fog-of-War: opponent view never sees the 3 options or reserved card
+  const oppViewPending = createPlayerView(discarded.state, 'ai');
+  assert.equal(oppViewPending.opponent.hasPendingDiscardPick, true);
+  assert.equal(oppViewPending.opponent.hasReservedNextDraw, false);
+  assert.equal('pendingDiscardOptions' in oppViewPending.opponent, false);
+
+  // 3. Pick 1 of the 3 revealed cards -> other 2 return to deck, chosen card is reserved
+  const chosenExpected = discarded.state.players.player.pendingDiscardOptions![1];
+  const picked = resolveDiscardPick(discarded.state, 'player', 1, rng);
+  assert.equal(picked.ok, true);
+  assert.equal(picked.chosenCardId, chosenExpected);
+  assert.equal(picked.state.players.player.pendingDiscardOptions, null);
+  assert.equal(picked.state.players.player.reservedNextDrawCardId, chosenExpected);
+  assert.equal(picked.state.players.player.deck.length, deckCountBefore - 1, 'Unchosen 2 cards must return to deck');
+
+  const oppViewReserved = createPlayerView(picked.state, 'ai');
+  assert.equal(oppViewReserved.opponent.hasReservedNextDraw, true);
+  assert.equal(oppViewReserved.opponent.hasPendingDiscardPick, false);
+  assert.ok(!oppViewReserved.log[0].text.includes(CARD_MAP[chosenExpected].name), 'Reserved card name must stay hidden from opponent');
+
+  // 4. Advance through AI turn back to Player Turn 2 -> reserved card delivered & per-turn flags reset
+  const aiTurn = endTurn(picked.state);
+  const p2Turn = endTurn(aiTurn);
+  assert.equal(p2Turn.players.player.reservedNextDrawCardId, null);
+  assert.equal(p2Turn.players.player.usedDiscardThisTurn, false);
+  assert.equal(p2Turn.players.player.usedSwapThisTurn, false);
+  assert.equal(p2Turn.players.player.swappedHandIndex, null);
+  assert.equal(p2Turn.players.player.hand.includes(chosenExpected), true, 'Reserved card must be delivered on next turn');
+
+  // 5. Energy refund respects MAX_ENERGY_CAP (10)
+  const capState = { ...state, players: { ...state.players, player: { ...state.players.player, energy: 9, maxEnergy: 9 } } };
+  const capDiscard = discardCardFromHand(capState, 'player', 1, rng); // spell_001 costs 2
+  assert.equal(capDiscard.ok, true);
+  assert.equal(capDiscard.state.players.player.energy, 10);
+  assert.equal(capDiscard.energyGained, 1);
+
+  // 6. Combat phase rejects discard & swap
   const combatState = { ...state, phase: 'combat' as const };
   assert.equal(discardCardFromHand(combatState, 'player', 0).ok, false);
   assert.equal(swapCardInHand(combatState, 'player', 0).ok, false);
 
-  // Bot stuck with only dead relics/buffs on empty board chooses swap (with >=2 energy) or discard (with 1 energy)
+  // 7. Auto-resolve dangling pendingDiscardOptions cleanly on endTurn so cards are never lost
+  const danglingDeckTotal = discarded.state.players.player.deck.length + (discarded.state.players.player.pendingDiscardOptions?.length ?? 0);
+  const afterDanglingEnd = endTurn(discarded.state);
+  assert.equal(afterDanglingEnd.players.player.pendingDiscardOptions, null);
+  assert.ok(afterDanglingEnd.players.player.reservedNextDrawCardId);
+  assert.equal(afterDanglingEnd.players.player.deck.length, danglingDeckTotal - 1);
+
+  // 8. Bot stuck with only dead relics/buffs prefers free swap first, then discard (and picks a valid option)
   const stuckAi = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
   stuckAi.activeSide = 'ai';
   stuckAi.phase = 'summon';
   stuckAi.players.ai.board = [null, null, null];
   stuckAi.players.ai.hand = ['relic_001', 'spell_003'];
-  stuckAi.players.ai.deck = ['nympha_001'];
-  stuckAi.players.ai.energy = 2;
+  stuckAi.players.ai.deck = ['nympha_001', 'ignis_001', 'terra_001'];
+  stuckAi.players.ai.energy = 0;
   assert.equal(computeNextAiAction(stuckAi, 'intermediario').type, 'swap');
 
-  stuckAi.players.ai.energy = 1;
-  assert.equal(computeNextAiAction(stuckAi, 'intermediario').type, 'discard');
+  stuckAi.players.ai.usedSwapThisTurn = true;
+  stuckAi.players.ai.swappedHandIndex = 1;
+  const aiDiscardStep = computeNextAiAction(stuckAi, 'intermediario');
+  assert.equal(aiDiscardStep.type, 'discard');
+  if (aiDiscardStep.type === 'discard') {
+    const aiDisc = discardCardFromHand(stuckAi, 'ai', aiDiscardStep.handIndex, rng);
+    assert.equal(aiDisc.ok, true);
+    const bestOpt = pickBestDiscardOptionForAi(aiDisc.state, 'ai');
+    assert.equal(resolveDiscardPick(aiDisc.state, 'ai', bestOpt, rng).ok, true);
+  }
 });
 
 test('Hidden board placement: summonCreature & opening defender start face-down until acting, taking spell impact, or evolving', () => {
@@ -897,10 +969,10 @@ test('resolveAllPendingAttacks executes ready attacks left-to-right and swapCard
   assert.ok(oppViewEv.text.includes('carta oculta'));
 });
 
-test('zero-DEF creatures are purged before next-turn recovery or attacks, and evolution clamps damageTaken', () => {
+test('zero-DEF creatures are purged before next-turn recovery, evolution, relic equip, or attacks', () => {
   // 1. Force a creature with tide_recovery (nympha_001) to 0 effective DEF and advance turn
   let s = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
-  const dyingNympha = makeTestCreature('nympha_001', 0, { revealed: true });
+  const dyingNympha = { ...makeTestCreature('nympha_001', 0, { revealed: true }), relics: ['relic_001'] };
   dyingNympha.damageTaken = dyingNympha.maxDef; // 0 effective DEF
   dyingNympha.currentDef = 0;
   s.players.ai.board = [dyingNympha, null, null];
@@ -908,27 +980,52 @@ test('zero-DEF creatures are purged before next-turn recovery or attacks, and ev
 
   const afterPass = endTurn(s);
   assert.equal(afterPass.players.ai.board[0], null, '0-DEF creature must be removed instead of triggering Maré Serena');
+  assert.ok(afterPass.players.ai.discard.includes('nympha_001'), 'Purged 0-DEF creature must move to discard');
+  assert.ok(afterPass.players.ai.discard.includes('relic_001'), 'Relics on purged 0-DEF creature must move to discard');
   assert.equal(
     afterPass.log.some((ev) => ev.kind === 'heal' && ev.text.includes('Maré Serena')),
     false,
     'Dead creature must never emit tide_recovery heal'
   );
 
-  // 2. Evolution clamps damageTaken so currentDef >= 1 and damageTaken stays synchronized with maxDef
+  // 2. Defeated (abatida / DEF 0) creature can NEVER evolve back onto the board (even with stale currentDef = 1)
   let evState = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
-  const woundedBase = makeTestCreature('nympha_001', 0, { revealed: true });
-  woundedBase.turnsOnBoard = 2;
-  woundedBase.damageTaken = 12; // simulate desynced high damageTaken
-  woundedBase.currentDef = 1;
-  evState.players.player.board = [woundedBase, null, null];
+  const defeatedBase = makeTestCreature('nympha_001', 0, { revealed: true });
+  defeatedBase.turnsOnBoard = 2;
+  defeatedBase.damageTaken = 12; // effective DEF is 0 (abatida)
+  defeatedBase.currentDef = 1; // stale/desynced cache must NOT bypass death
+  evState.players.player.board = [defeatedBase, null, null];
   evState.players.player.energy = 6;
   const evoTargetId = CARD_MAP.nympha_001.evolutions![0];
   const evoRes = evolveCreature(evState, 'player', 0, evoTargetId);
-  assert.equal(evoRes.ok, true);
-  const evolved = evoRes.state.players.player.board[0]!;
-  assert.equal(getCreatureCurrentDef(evolved), 1);
-  assert.equal(evolved.currentDef, 1);
-  assert.ok(evolved.damageTaken <= getCreatureMaxDef(evolved) - 1);
+  assert.equal(evoRes.ok, false, 'Defeated creature must never evolve back to the board');
+  assert.equal(evoRes.state.players.player.board[0], null, 'Defeated creature must leave the board');
+  assert.ok(evoRes.state.players.player.discard.includes('nympha_001'));
+
+  // 3. Defeated creature cannot attack or be equipped with a relic to revive
+  const atkRes = resolveAttack(evState, 'player', 0, 0);
+  assert.equal(atkRes.ok, false, 'Defeated creature must never attack');
+  assert.equal(atkRes.state.players.player.board[0], null, 'Attack check must purge 0-DEF creature');
+
+  evState.players.player.hand = ['relic_004']; // Couraça de Coral (+2 DEF)
+  const relRes = equipRelic(evState, 'player', 0, 0);
+  assert.equal(relRes.ok, false, 'Defeated creature must never be revived with a relic');
+  assert.equal(relRes.state.players.player.board[0], null);
+
+  // 4. Legitimately wounded-but-alive creature (currentDef >= 1) CAN still evolve and preserves damageTaken
+  let aliveState = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const woundedAlive = makeTestCreature('nympha_001', 0, { revealed: true });
+  woundedAlive.turnsOnBoard = 2;
+  woundedAlive.damageTaken = woundedAlive.maxDef - 1; // 1 DEF remaining
+  woundedAlive.currentDef = 1;
+  aliveState.players.player.board = [woundedAlive, null, null];
+  aliveState.players.player.energy = 6;
+  const aliveEvo = evolveCreature(aliveState, 'player', 0, evoTargetId);
+  assert.equal(aliveEvo.ok, true);
+  const evolved = aliveEvo.state.players.player.board[0]!;
+  assert.equal(evolved.damageTaken, woundedAlive.damageTaken);
+  assert.equal(evolved.currentDef, getCreatureCurrentDef(evolved));
+  assert.ok(evolved.currentDef >= 1);
 });
 
 test('stone_thorns retaliates 1 damage unless attacker has wind_pierce; wind_pierce ignores obsidian_shell too', () => {
@@ -1023,4 +1120,74 @@ test('arcane_resonance grants +1 ATK only while attacking with 4 or more cards i
   assert.equal(resLow.damageDealt, 2); // 2 base only
 });
 
+test('running out of cards immediately ends the match with deck_empty even when Core HP is full', () => {
+  // 1. Drawing from empty deck on turn refill -> immediate loss even at 30/30 Core HP
+  let s = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  s.players.ai.deck = [];
+  s.players.ai.hand = [];
+  s.players.ai.coreHp = 30;
+  s.players.player.coreHp = 30;
+  s.activeSide = 'player';
 
+  const afterTurn = endTurn(s);
+  assert.equal(afterTurn.status, 'victory');
+  assert.equal(afterTurn.endReason, 'deck_empty');
+  assert.equal(afterTurn.players.ai.coreHp, 30, 'Core HP should remain untouched on deck-out loss');
+  const p1View = createPlayerView(afterTurn, 'player');
+  const p2View = createPlayerView(afterTurn, 'ai');
+  assert.equal(p1View.status, 'victory');
+  assert.equal(p1View.endReason, 'deck_empty');
+  assert.equal(p2View.status, 'defeat');
+  assert.equal(p2View.endReason, 'deck_empty');
+
+  // 2. Player discarding their last card with empty deck & empty board loses immediately
+  let sEmpty = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  sEmpty.players.player.deck = [];
+  sEmpty.players.player.hand = ['relic_001'];
+  sEmpty.players.player.board = [null, null, null];
+  sEmpty.players.player.energy = 3;
+  sEmpty.players.player.coreHp = 30;
+  sEmpty.activeSide = 'player';
+
+  const discRes = discardCardFromHand(sEmpty, 'player', 0);
+  assert.equal(discRes.ok, true);
+  assert.equal(discRes.state.status, 'defeat');
+  assert.equal(discRes.state.endReason, 'deck_empty');
+  assert.equal(discRes.state.players.player.coreHp, 30);
+
+  // 3. Losing last creature on board with empty deck & empty hand ends the match immediately
+  let sKill = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  const attacker = makeTestCreature('ignis_001', 0, { revealed: true });
+  const lastDef = makeTestCreature('nympha_001', 0, { revealed: true });
+  lastDef.damageTaken = lastDef.maxDef - 1; // 1 DEF left
+  lastDef.currentDef = 1;
+  sKill.players.player.board = [attacker, null, null];
+  sKill.players.ai.board = [lastDef, null, null];
+  sKill.players.ai.deck = [];
+  sKill.players.ai.hand = [];
+  sKill.players.ai.coreHp = 30;
+  sKill.activeSide = 'player';
+  sKill.phase = 'combat';
+
+  const killRes = resolveAttack(sKill, 'player', 0, 0);
+  assert.equal(killRes.ok, true);
+  assert.equal(killRes.state.players.ai.board[0], null);
+  assert.equal(killRes.state.status, 'victory');
+  assert.equal(killRes.state.endReason, 'deck_empty');
+  assert.equal(killRes.state.players.ai.coreHp, 30);
+
+  // 4. Cast spell (Correntes de Sabedoria) drawing past empty deck ends match cleanly
+  let sDraw = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  sDraw.players.player.deck = ['ignis_001']; // only 1 card left, spell draws 2
+  sDraw.players.player.hand = ['spell_006']; // Correntes de Sabedoria (cost 2)
+  sDraw.players.player.energy = 5;
+  sDraw.players.player.coreHp = 30;
+  sDraw.activeSide = 'player';
+  sDraw.phase = 'summon';
+
+  const drawRes = castSpell(sDraw, 'player', 0);
+  assert.equal(drawRes.ok, true);
+  assert.equal(drawRes.state.status, 'defeat');
+  assert.equal(drawRes.state.endReason, 'deck_empty');
+  assert.equal(drawRes.state.players.player.coreHp, 30);
+});

@@ -44,7 +44,7 @@ export function TitleScreen({
   }, [onStartLocal]);
 
   return (
-    <div className="relative min-h-[100dvh] w-full overflow-hidden bg-[#0B0E14] text-[#F3EFE6]">
+    <div className="relative min-h-[100dvh] w-full overflow-hidden bg-[#090B10] text-[#F5EFE3]">
       {/* Full-bleed responsive key art: 9:16 vertical on mobile, 16:9 widescreen on sm+/desktop */}
       <picture className="pointer-events-none absolute inset-0 h-full w-full">
         <source media="(min-width: 640px)" srcSet={resolveAssetUrl(HERO_ART.titleBgWebp)} type="image/webp" />
@@ -105,10 +105,10 @@ export function TitleScreen({
             <text
               x="92"
               y="54"
-              fill="#F6F0E4"
+              fill="#F8F0DC"
               fontFamily="Cinzel, Georgia, serif"
               fontSize="48"
-              fontWeight="700"
+              fontWeight="800"
               letterSpacing="7"
             >
               ARCANA
@@ -116,9 +116,10 @@ export function TitleScreen({
             <text
               x="94"
               y="82"
-              fill="#C7BCAA"
-              fontFamily="DM Sans, system-ui, sans-serif"
+              fill="#DAC9A6"
+              fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
               fontSize="13.5"
+              fontWeight="600"
               letterSpacing="3.4"
             >
               DESPERTE · EVOLUA · DOMINE
@@ -129,28 +130,34 @@ export function TitleScreen({
             TCG estratégico 1v1 com duelos online ou contra o computador escalado ao seu nível, análise do GDD 0.1 e simulador.
           </p>
 
-          {/* Thumb-zone primary CTAs (>= 48px height on mobile) */}
+          {/* Thumb-zone forged brass primary CTAs (>= 48px height on mobile) */}
           <div className="mt-6 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
             <button
               type="button"
               data-testid="btn-open-lobby"
               onClick={onOpenLobby}
-              className="min-h-[48px] rounded-xl sm:rounded-md bg-[#D4A359] px-7 py-3 text-sm font-semibold text-[#0B0E14] shadow-[0_8px_28px_rgba(212,163,89,0.28)] transition-transform active:scale-[0.98] hover:bg-[#E4B870] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5DCA8] whitespace-nowrap"
+              className="arcana-brass-cta relative overflow-hidden min-h-[48px] rounded-xl sm:rounded-lg border border-[#FFE4A0]/75 px-7 py-3 font-display text-sm font-bold tracking-[0.04em] transition-transform active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5DCA8] whitespace-nowrap"
             >
-              Duelo Online (1v1)
+              <span
+                aria-hidden="true"
+                className="arcana-btn-sheen pointer-events-none absolute inset-y-0 -left-1/3 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent"
+              />
+              <span className="relative z-10">
+                Duelo Online <span className="font-sans font-bold tracking-normal">(1v1)</span>
+              </span>
             </button>
             <button
               type="button"
               data-start="true"
               onClick={onStartLocal}
-              className="min-h-[48px] rounded-xl sm:rounded-md border border-[#D4A359]/45 bg-[#141A26]/86 px-5 py-3 text-sm font-medium text-[#F4D9A0] transition-colors hover:border-[#D4A359] hover:bg-[#1B2333] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A359] whitespace-nowrap"
+              className="arcana-iron-btn min-h-[48px] rounded-xl sm:rounded-lg border border-[#D8A756]/55 px-5 py-3 font-display text-sm font-bold tracking-[0.04em] text-[#F7DDA0] transition-colors hover:border-[#FFE19A] hover:text-[#FFF0C4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A359] whitespace-nowrap"
             >
               Vs Computador
             </button>
             <button
               type="button"
               onClick={() => onNavigate('analysis')}
-              className="min-h-[48px] rounded-xl sm:rounded-md border border-white/18 bg-[#141A26]/70 px-5 py-3 text-sm font-medium text-[#D8D1C3] transition-colors hover:border-white/40 hover:text-[#F6F0E4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A359] whitespace-nowrap"
+              className="min-h-[48px] rounded-xl sm:rounded-lg border border-white/18 bg-[#101219]/75 px-5 py-3 text-sm font-medium text-[#E0D6C4] transition-colors hover:border-[#D8A756]/50 hover:text-[#F8F0DC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A359] whitespace-nowrap"
             >
               Análise GDD 0.1
             </button>

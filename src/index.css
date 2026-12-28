@@ -2,7 +2,7 @@
 
 @theme {
   --font-display: "Cinzel", Georgia, serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -10,8 +10,8 @@
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #0B0E14;
-    color: #F3EFE6;
+    background-color: #090B10;
+    color: #F5EFE3;
     overscroll-behavior: none;
     -webkit-tap-highlight-color: transparent;
   }
@@ -297,6 +297,98 @@
   animation: arcana-preview-pulse 1.8s ease-in-out infinite;
 }
 
+@keyframes arcana-brazier-flicker {
+  0%, 100% { opacity: 0.78; transform: scale(1); }
+  25% { opacity: 0.96; transform: scale(1.045); }
+  52% { opacity: 0.72; transform: scale(0.97); }
+  78% { opacity: 0.92; transform: scale(1.03); }
+}
+
+@keyframes arcana-portal-swirl {
+  0%, 100% { opacity: 0.78; transform: scale(1) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.06) rotate(4deg); }
+}
+
+@keyframes arcana-rune-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes arcana-btn-sheen {
+  0% { transform: translateX(-160%) skewX(-24deg); opacity: 0; }
+  18% { opacity: 0.55; }
+  42% { transform: translateX(220%) skewX(-24deg); opacity: 0; }
+  100% { transform: translateX(220%) skewX(-24deg); opacity: 0; }
+}
+
+.arcana-brazier-flicker {
+  animation: arcana-brazier-flicker 3.4s ease-in-out infinite;
+}
+
+.arcana-portal-swirl {
+  animation: arcana-portal-swirl 6.2s ease-in-out infinite;
+}
+
+.arcana-rune-spin {
+  animation: arcana-rune-spin 24s linear infinite;
+}
+
+.arcana-btn-sheen {
+  animation: arcana-btn-sheen 3.6s ease-in-out infinite;
+}
+
+/* Forged Obsidian & Antique Brass Platform Craft Surfaces */
+.arcana-hud-rail {
+  background: linear-gradient(180deg, rgba(16, 17, 23, 0.95) 0%, rgba(10, 11, 16, 0.97) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(244, 212, 138, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65),
+    0 6px 24px rgba(0, 0, 0, 0.55);
+}
+
+.arcana-dock-rail {
+  background: linear-gradient(180deg, rgba(15, 14, 19, 0.92) 0%, rgba(9, 10, 14, 0.98) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(235, 196, 118, 0.22),
+    0 -10px 30px rgba(0, 0, 0, 0.62);
+}
+
+.arcana-brass-cta {
+  background: linear-gradient(180deg, #F1CE7C 0%, #D49D45 48%, #A57227 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 212, 0.72),
+    inset 0 -2px 0 rgba(76, 46, 10, 0.6),
+    0 6px 20px rgba(0, 0, 0, 0.55),
+    0 0 18px rgba(216, 167, 86, 0.24);
+  color: #160F05;
+}
+
+.arcana-brass-cta:hover:not(:disabled) {
+  background: linear-gradient(180deg, #F8DB93 0%, #DFAB53 50%, #B37E2E 100%);
+}
+
+.arcana-obsidian-modal {
+  background: linear-gradient(180deg, rgba(20, 21, 29, 0.98) 0%, rgba(11, 12, 18, 0.99) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(244, 212, 138, 0.2),
+    0 24px 60px rgba(0, 0, 0, 0.8);
+}
+
+.arcana-ruby-crest {
+  background: linear-gradient(145deg, #2D1215 0%, #170C0E 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 175, 165, 0.28),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.55),
+    0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.arcana-iron-btn {
+  background: linear-gradient(180deg, rgba(27, 29, 39, 0.95) 0%, rgba(16, 18, 25, 0.96) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 185, 0.12),
+    0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-evolve,
   .animate-flip-in,
@@ -319,23 +411,27 @@
   .animate-toast-slide,
   .animate-center-banner,
   .animate-banner-progress,
-  .animate-preview-pulse {
+  .animate-preview-pulse,
+  .arcana-brazier-flicker,
+  .arcana-portal-swirl,
+  .arcana-rune-spin,
+  .arcana-btn-sheen {
     animation: none !important;
   }
 }
 
-/* Clean custom scrollbars for dark archival panels */
+/* Clean custom scrollbars for dark archival stone panels */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0F141D;
+  background: #0B0D12;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2B3447;
+  background: #3A332A;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #404D66;
+  background: #6B5738;
 }

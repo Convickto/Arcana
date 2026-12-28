@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
   BookOpen,
   ChevronRight,
   Heart,
   Layers,
+  Lock,
   Music,
   Pause,
   RefreshCw,
@@ -20,10 +22,9 @@ import {
   AI_DECK_NYMPHA_CONTROL_30,
   CARD_CATALOG,
   CARD_MAP,
-  HERO_ART,
   type CardDef
 } from '../data/cards';
-import { ELEMENTS } from '../data/elements';
+import { ELEMENTS, type ElementId } from '../data/elements';
 import {
   castSpell,
   computeNextAiAction,
@@ -36,8 +37,11 @@ import {
   getCreatureAttack,
   getCreatureCurrentDef,
   getCreatureMaxDef,
+  isCreatureDefeated,
   mapEventForSeat,
+  pickBestDiscardOptionForAi,
   resolveAttack,
+  resolveDiscardPick,
   summonCreature,
   swapCardInHand,
   type BoardCreature,
@@ -65,9 +69,7 @@ import {
 import {
   BOT_DIFFICULTY_MAP,
   DEFAULT_HAND_SIZE,
-  DISCARD_CARD_COST,
   HIDDEN_CARD_ID,
-  SWAP_CARD_COST,
   VALID_HAND_SIZES,
   type BotDifficulty,
   type FilteredBoardCreature,
@@ -80,7 +82,6 @@ import { arcanaAudio } from '../game/audio';
 import { triggerHaptic } from '../game/haptics';
 import type { AnimationSpeed } from '../game/persistence';
 import type { MatchSummaryInput } from '../game/cloudSyncModel';
-import { resolveAssetUrl } from '../utils/assets';
 import { collectMatchVideoPaths, preloadVideoUrls } from '../game/videoPreload';
 import {
   getEvolutionPlaybackConfig,
@@ -92,12 +93,11 @@ import { ArenaInfoModal, type ArenaInfoTab } from './ArenaInfoModal';
 import { CardBack } from './CardBack';
 import { CardSpotlight } from './CardSpotlight';
 import { CardView } from './CardView';
-import {
-  CutInCardOverlay,
-  type CutInOverlayData,
-  type CutInPreviewMeta
-} from './CutInCardOverlay';
+import { CutInCardOverlay, type CutInOverlayData, type CutInPreviewMeta } from './CutInCardOverlay';
+import { DiscardPickModal } from './DiscardPickModal';
 import { ParticleCanvas, type ParticleCanvasHandle } from './ParticleCanvas';
+import { RunicSlot } from './RunicSlot';
+import { SanctuaryBackdrop } from './SanctuaryBackdrop';
 
 interface ArenaViewProps {
   playerDeck: string[];
@@ -513,7 +513,7 @@ export function ArenaView({
   const opponentLabel = isOnline ? view.opponent.name : `Bot ${difficultyLabel}`;
   const pendingAttackCount =
     view.status === 'playing' && view.myTurn
-      ? view.me.board.filter((c) => c !== null && !c.hasAttackedThisTurn).length
+      ? view.me.board.filter((c) => c !== null && c.currentDef > 0 && !c.hasAttackedThisTurn).length
       : 0;
 
   const popupIdRef = useRef(1);
@@ -1903,9 +1903,19 @@ export function ArenaView({
       } else if (action.type === 'discard') {
         const res = discardCardFromHand(game, 'ai', action.handIndex);
         if (res.ok) {
+          let nextState = res.state;
+          if (nextState.players.ai.pendingDiscardOptions && nextState.players.ai.pendingDiscardOptions.length > 0) {
+            const pickIdx = pickBestDiscardOptionForAi(nextState, 'ai');
+            const pickRes = resolveDiscardPick(nextState, 'ai', pickIdx);
+            if (pickRes.ok) nextState = pickRes.state;
+          }
           arcanaAudio.playDragRelease();
+          const gained = res.energyGained ?? 0;
+          if (gained > 0) {
+            pushPopup('ai', 'core', `+${gained}⚡`, 'buff', 'Descarte');
+          }
           setFeedback(res.state.log[0]?.text ?? 'Adversário descartou uma carta.');
-          setGame(res.state);
+          setGame(nextState);
         } else {
           setGame(endTurn(game));
         }
@@ -1943,7 +1953,7 @@ export function ArenaView({
 
     autoResolveTimerRef.current = window.setTimeout(() => {
       if (cutInActiveRef.current || choreoBusyRef.current) return;
-      const nextSlot = game.players.player.board.findIndex((c) => c !== null && !c.hasAttackedThisTurn);
+      const nextSlot = game.players.player.board.findIndex((c) => c !== null && !isCreatureDefeated(c) && !c.hasAttackedThisTurn);
       if (nextSlot >= 0) {
         const prevSnapshot = game;
         const attackerCreature = game.players.player.board[nextSlot];
@@ -2000,6 +2010,7 @@ export function ArenaView({
       return { allowed: false, reason: 'Evoluções ocorrem antes do combate.', options: [] };
     }
     if (!c) return { allowed: false, reason: 'Posição vazia.', options: [] };
+    if (c.currentDef <= 0) return { allowed: false, reason: 'Criatura abatida (DEF 0) não pode evoluir.', options: [] };
     const def = CARD_MAP[c.cardId];
     const evolutionIds = def?.evolutions ?? [];
     if (evolutionIds.length === 0) return { allowed: false, reason: 'Forma final alcançada.', options: [] };
@@ -2086,9 +2097,14 @@ export function ArenaView({
     setSelectedHandIdx(index);
 
     if (card.cost > view.me.energy) {
-      setFeedback(
-        `${card.name} custa ${card.cost}⚡ (você tem ${view.me.energy}⚡). Use Descartar (${DISCARD_CARD_COST}⚡) ou Trocar (${SWAP_CARD_COST}⚡).`
-      );
+      const swapHint = !view.me.usedSwapThisTurn && view.me.deckCount > 0 ? 'Trocar (Grátis)' : 'Troca indisponível';
+      const discardHint =
+        view.me.swappedHandIndex === index
+          ? 'recebida na troca'
+          : view.me.usedDiscardThisTurn
+            ? 'Descarte já usado'
+            : `Descartar (+${Math.min(card.cost, Math.max(0, 10 - view.me.energy))}⚡)`;
+      setFeedback(`${card.name} custa ${card.cost}⚡ (você tem ${view.me.energy}⚡). Use ${discardHint} ou ${swapHint}.`);
       return;
     }
 
@@ -2155,11 +2171,34 @@ export function ArenaView({
       arcanaAudio.playDragRelease();
       triggerHaptic('tap');
       setSelectedHandIdx(null);
+      if ((res.energyGained ?? 0) > 0) {
+        pushPopup('player', 'core', `+${res.energyGained}⚡`, 'buff', 'Descarte');
+      }
       setFeedback(res.state.log[0]?.text ?? `${card.name} descartada.`);
       setGame(res.state);
     } else {
       arcanaAudio.playError();
       setFeedback(res.error ?? 'Não foi possível descartar esta carta.');
+    }
+  };
+
+  const handlePickDiscardOption = (optionIndex: number) => {
+    if (paused || view.status !== 'playing' || !view.myTurn) return;
+    if (isOnline && onlineClient) {
+      onlineClient.send({ type: 'PICK_DISCARD', optionIndex });
+      return;
+    }
+    const res = resolveDiscardPick(game, 'player', optionIndex);
+    if (res.ok) {
+      arcanaAudio.playFlip();
+      triggerHaptic('tap');
+      const chosenName = res.chosenCardId ? (CARD_MAP[res.chosenCardId]?.name ?? res.chosenCardId) : 'Carta';
+      pushPopup('player', 'core', 'Reservada', 'relic', chosenName);
+      setFeedback(res.state.log[0]?.text ?? `${chosenName} reservada para a próxima rodada.`);
+      setGame(res.state);
+    } else {
+      arcanaAudio.playError();
+      setFeedback(res.error ?? 'Não foi possível reservar esta carta.');
     }
   };
 
@@ -2286,6 +2325,11 @@ export function ArenaView({
     }
 
     if (!occupied) return;
+    if (occupied.currentDef <= 0) {
+      arcanaAudio.playError();
+      setFeedback('Criatura abatida (DEF 0) não pode agir nem evoluir.');
+      return;
+    }
 
     // In combat phase -> attack!
     if (view.phase === 'combat') {
@@ -2524,7 +2568,13 @@ export function ArenaView({
     }
     const slot = evolveSlot;
     const prevCreature = game.players.player.board[slot];
-    const prevCard = prevCreature ? CARD_MAP[prevCreature.cardId] : undefined;
+    if (!prevCreature || isCreatureDefeated(prevCreature)) {
+      setEvolveSlot(null);
+      arcanaAudio.playError();
+      setFeedback('Criatura abatida (DEF 0) não pode evoluir.');
+      return;
+    }
+    const prevCard = CARD_MAP[prevCreature.cardId];
     const res = evolveCreature(game, 'player', slot, targetCardId);
     if (res.ok) {
       const evoCard = CARD_MAP[targetCardId];
@@ -2574,11 +2624,16 @@ export function ArenaView({
     ) {
       return;
     }
+    if (view.me.pendingDiscardOptions && view.me.pendingDiscardOptions.length > 0) {
+      arcanaAudio.playError();
+      setFeedback('Escolha 1 carta para reservar antes de encerrar o turno.');
+      return;
+    }
     setSelectedHandIdx(null);
     setEvolveSlot(null);
     triggerHaptic('tap');
 
-    const hasPendingActions = view.me.board.some((c) => c !== null && !c.hasAttackedThisTurn);
+    const hasPendingActions = view.me.board.some((c) => c !== null && c.currentDef > 0 && !c.hasAttackedThisTurn);
 
     if (isOnline && onlineClient) {
       setOnlineEndTurnPending(true);
@@ -2674,45 +2729,75 @@ export function ArenaView({
     ? (CARD_MAP[evolvingCreature.cardId]?.evolutions ?? []).map((id) => CARD_MAP[id]).filter(Boolean)
     : [];
 
+  // Compute live dominant elements on board & selected hand card so the sanctuary reacts dynamically
+  const playerDominantElement: ElementId | null = (() => {
+    const first = player.board.find((c) => c !== null && c.currentDef > 0);
+    return first ? (CARD_MAP[first.cardId]?.element ?? null) : null;
+  })();
+  const opponentDominantElement: ElementId | null = (() => {
+    const first = ai.board.find(
+      (c) => c !== null && c.currentDef > 0 && !c.isHidden && c.cardId !== HIDDEN_CARD_ID
+    );
+    return first ? (CARD_MAP[first.cardId]?.element ?? null) : null;
+  })();
+  const selectedHandElement: ElementId | null =
+    selectedHandIdx !== null ? (CARD_MAP[player.hand[selectedHandIdx]]?.element ?? null) : null;
+  const aiDisplayHp = Math.max(0, ai.coreHp - pendingCoreDelta.ai);
+  const playerDisplayHp = Math.max(0, player.coreHp - pendingCoreDelta.player);
+  const aiHpPct = Math.max(0, Math.min(100, Math.round((aiDisplayHp / Math.max(1, ai.maxCoreHp)) * 100)));
+  const playerHpPct = Math.max(0, Math.min(100, Math.round((playerDisplayHp / Math.max(1, player.maxCoreHp)) * 100)));
+
   return (
-    <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#0B0E14] text-[#F3EFE6] select-none">
+    <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#090B10] text-[#F5EFE3] select-none">
       {/* Zero-GC pooled particle FX layer */}
       <ParticleCanvas ref={particleRef} />
 
-      {/* Arena Table Texture Backdrop */}
-      <img
-        src={resolveAssetUrl(HERO_ART.arenaTable)}
-        alt="Mesa arcana de duelo"
-        referrerPolicy="no-referrer"
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55"
+      {/* Living, card-reactive ancient stone sanctuary backdrop */}
+      <SanctuaryBackdrop
+        playerElement={playerDominantElement}
+        opponentElement={opponentDominantElement}
+        selectedElement={selectedHandElement}
+        myTurn={view.myTurn}
+        phase={view.phase}
+        combatReady={pendingAttackCount > 0}
       />
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#090C12]/80 via-[#0B0E14]/35 to-[#090C12]/90" />
 
-      {/* TOP HUD STRIP (compact, fits cleanly even at 360px narrow mobile iframe) */}
-      <header className="relative z-[35] flex items-center justify-between gap-1 sm:gap-2 border-b border-[#D4A359]/20 bg-[#0C1018]/94 px-1.5 py-1 sm:px-6 sm:py-1.5 pt-safe shrink-0">
-        {/* Opponent Core */}
-        <div className="relative flex items-center gap-1.5 sm:gap-2 min-w-0">
+      {/* TOP FORGED SANCTUARY HUD RAIL */}
+      <header className="arcana-hud-rail relative z-[35] flex items-center justify-between gap-1.5 sm:gap-3 border-b border-[#D8A756]/30 px-2 py-1.5 sm:px-6 sm:py-2 pt-safe shrink-0">
+        {/* Opponent Core Ruby Crest */}
+        <div className="relative flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             ref={aiCoreRef}
             type="button"
             onClick={handleEnemyCoreClick}
-            className={`flex min-h-[36px] sm:min-h-[40px] items-center gap-1 sm:gap-1.5 rounded-lg border border-[#3A4357] bg-[#141A26] px-2 sm:px-2.5 py-1 hover:border-[#D4A359]/60 ${
+            className={`arcana-ruby-crest group relative flex min-h-[38px] sm:min-h-[44px] flex-col justify-center overflow-hidden rounded-lg border border-[#D46B62]/55 px-2.5 sm:px-3 py-1 transition-all hover:border-[#F6B27A] ${
               hpFlash.ai ? 'animate-hp-flash' : ''
             }`}
-            aria-label={`Vida do Núcleo adversário: ${Math.max(0, ai.coreHp - pendingCoreDelta.ai)} de ${ai.maxCoreHp}`}
+            aria-label={`Vida do Núcleo adversário: ${aiDisplayHp} de ${ai.maxCoreHp}`}
             title="Vida do Núcleo adversário (HP)"
           >
-            <Heart className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#F2746B]" />
-            <span className="font-mono text-sm sm:text-lg font-semibold leading-none tabular-nums text-[#F3EFE6]">
-              {Math.max(0, ai.coreHp - pendingCoreDelta.ai)}
-            </span>
-            <span className="text-[11px] text-[#9BA3B4] hidden sm:inline">/{ai.maxCoreHp} Vida</span>
+            <div className="flex items-center gap-1.5">
+              <Heart className="h-3.5 w-3.5 sm:h-4 sm:w-4 fill-[#D94D47] text-[#FFACA6] drop-shadow-[0_0_6px_rgba(242,100,90,0.75)]" />
+              <span className="font-mono text-sm sm:text-lg font-bold leading-none tabular-nums text-[#FFF4EA]">
+                {aiDisplayHp}
+              </span>
+              <span className="text-[10.5px] text-[#C8B2AE] hidden sm:inline tabular-nums">/{ai.maxCoreHp}</span>
+            </div>
+            <div className="mt-1 h-[3px] w-full min-w-[46px] sm:min-w-[72px] overflow-hidden rounded-full bg-black/55">
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${aiHpPct}%`,
+                  background: 'linear-gradient(90deg, #A92C2B 0%, #F06D5E 100%)'
+                }}
+              />
+            </div>
           </button>
-          <span className="md:hidden text-[10px] font-mono tabular-nums text-[#9BA3B4] whitespace-nowrap">
+          <span className="md:hidden text-[10px] font-mono tabular-nums text-[#BEB39D] whitespace-nowrap">
             M{ai.handCount} · G{ai.deckCount}
           </span>
           <div className="hidden md:block truncate">
-            <div className="flex items-center gap-1.5 font-display text-xs font-semibold tracking-wider text-[#E6DFD2]">
+            <div className="flex items-center gap-1.5 font-display text-xs font-bold tracking-[0.12em] text-[#F5EBD6]">
               <span>{opponentLabel}</span>
               {isOnline && (
                 <span
@@ -2721,8 +2806,18 @@ export function ArenaView({
                 />
               )}
             </div>
-            <div className="text-[11px] text-[#8E96A6] tabular-nums">
-              Mão: {ai.handCount} · Grimório: {ai.deckCount} · Energia: {ai.energy}/{ai.maxEnergy}
+            <div className="mt-0.5 text-[10.5px] text-[#B0A492] tabular-nums">
+              Mão: <span className="font-mono text-[#E8DCC4]">{ai.handCount}</span>
+              {' · '}Grimório: <span className="font-mono text-[#E8DCC4]">{ai.deckCount}</span>
+              {' · '}Energia: <span className="font-mono text-[#F4D38B]">{ai.energy}/{ai.maxEnergy}</span>
+              {ai.hasReservedNextDraw && (
+                <>
+                  {' · '}
+                  <span className="inline-flex items-center gap-0.5 text-[#E7BE70]" title="Oponente reservou uma carta para a próxima rodada">
+                    <Bookmark className="h-2.5 w-2.5" />Próx.
+                  </span>
+                </>
+              )}
             </div>
           </div>
           {popups.filter((p) => p.side === 'ai' && p.slot === 'core').map((p) => (
@@ -2737,9 +2832,9 @@ export function ArenaView({
           ))}
         </div>
 
-        {/* Center Turn & Phase Indicator */}
-        <div className="flex items-center gap-1.5 sm:gap-3 text-[11px] sm:text-xs shrink-0">
-          <span className="font-mono tabular-nums text-[#E7B75F] font-semibold">
+        {/* Center Engraved Turn & Phase Ribbon */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 text-[11px] sm:text-xs shrink-0 rounded-lg border border-[#D8A756]/28 bg-[#0D0E13]/85 px-2.5 sm:px-4 py-1.5 shadow-[inset_0_1px_8px_rgba(0,0,0,0.6)]">
+          <span className="font-display tabular-nums text-[#F6D383] font-bold tracking-wider">
             T{view.turn}
           </span>
           {isOnline && turnSecondsLeft !== null && (
@@ -2756,33 +2851,41 @@ export function ArenaView({
             </span>
           )}
           {!isOnline && (
-            <span className="hidden sm:inline text-[10.5px] font-mono text-[#9BA3B4]">
+            <span className="hidden sm:inline text-[10.5px] font-medium text-[#B8A98E]">
               {difficultyLabel}
             </span>
           )}
           {isOnline && view.roomCode && (
-            <span className="hidden sm:inline text-[10.5px] font-mono text-[#9BA3B4]">
+            <span className="hidden sm:inline text-[10.5px] font-mono text-[#B8A98E]">
               #{view.roomCode}
             </span>
           )}
-          <span className="hidden lg:inline text-[#4B5568]">·</span>
-          <div className="hidden lg:flex items-center gap-2">
-            {PHASE_LABELS.map((ph) => {
+          <span className="hidden lg:inline text-[#6E5C3E]">·</span>
+          <div className="hidden lg:flex items-center gap-2.5">
+            {PHASE_LABELS.map((ph, idx) => {
               const active = view.phase === ph.id;
               return (
-                <span
-                  key={ph.id}
-                  className={active ? 'font-semibold text-[#F4D38B] underline underline-offset-4' : 'text-[#778196]'}
-                >
-                  {ph.label}
-                </span>
+                <div key={ph.id} className="flex items-center gap-2.5">
+                  <span
+                    className={
+                      active
+                        ? 'font-display font-bold tracking-wide text-[#FFE19A] underline decoration-[#E0A74B] decoration-2 underline-offset-[6px]'
+                        : 'text-[#7F7A70]'
+                    }
+                  >
+                    {ph.label}
+                  </span>
+                  {idx < PHASE_LABELS.length - 1 && (
+                    <span aria-hidden="true" className="text-[8px] text-[#5B4F3B]">◆</span>
+                  )}
+                </div>
               );
             })}
           </div>
         </div>
 
-        {/* Right utility controls (Grimório/Regras, Log, BGM, SFX, Pause) */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Right utility controls (Regras, Histórico, BGM, SFX, Pausa) */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             tabIndex={-1}
@@ -2792,7 +2895,7 @@ export function ArenaView({
               setInfoTab('rules');
             }}
             aria-label="Abrir regras e matriz elemental"
-            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-white/12 bg-[#141A26] text-[#D8D1C3] hover:border-[#D4A359]/60"
+            className="arcana-iron-btn flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-[#D8B474]/26 text-[#E2D6BE] hover:border-[#E7BE70] hover:text-[#FFE3A0] transition-colors"
           >
             <BookOpen className="h-4 w-4" />
           </button>
@@ -2806,16 +2909,16 @@ export function ArenaView({
             }}
             aria-label="Abrir histórico de ações"
             title="Histórico de ações da partida"
-            className={`relative flex h-9 sm:h-10 items-center justify-center gap-1.5 rounded-lg border px-2.5 sm:px-3 transition-colors ${
+            className={`arcana-iron-btn relative flex h-9 sm:h-10 items-center justify-center gap-1.5 rounded-lg border px-2.5 sm:px-3 transition-colors ${
               showLog
-                ? 'border-[#D4A359]/80 bg-[#1D1912] text-[#F4D38B]'
-                : 'border-white/12 bg-[#141A26] text-[#D8D1C3] hover:border-[#D4A359]/60'
+                ? 'border-[#E7BE70] text-[#FFE3A0]'
+                : 'border-[#D8B474]/26 text-[#E2D6BE] hover:border-[#E7BE70] hover:text-[#FFE3A0]'
             }`}
           >
             <ScrollText className="h-4 w-4 shrink-0" />
             <span className="hidden sm:inline text-xs font-medium whitespace-nowrap">Histórico</span>
             {view.log.length > 0 && (
-              <span className="font-mono text-[10px] font-bold tabular-nums text-[#F4D38B]/90">
+              <span className="font-mono text-[10px] font-bold tabular-nums text-[#F4D38B]">
                 {Math.min(view.log.length, 99)}
               </span>
             )}
@@ -2828,8 +2931,8 @@ export function ArenaView({
               setBgmMuted(arcanaAudio.bgmMuted);
             }}
             aria-label={bgmMuted ? 'Ativar música de fundo' : 'Pausar música de fundo'}
-            className={`flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border bg-[#141A26] hover:border-[#D4A359]/60 ${
-              bgmMuted ? 'border-white/10 text-[#6F788C]' : 'border-[#D4A359]/40 text-[#E7B75F]'
+            className={`arcana-iron-btn flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border transition-colors hover:border-[#E7BE70] ${
+              bgmMuted ? 'border-white/10 text-[#6F706D]' : 'border-[#D8A756]/55 text-[#F4D38B]'
             }`}
           >
             <Music className="h-4 w-4" />
@@ -2842,7 +2945,7 @@ export function ArenaView({
               setMuted(arcanaAudio.muted);
             }}
             aria-label={muted ? 'Ativar som' : 'Silenciar som'}
-            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-white/12 bg-[#141A26] text-[#D8D1C3] hover:border-[#D4A359]/60"
+            className="arcana-iron-btn flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-[#D8B474]/26 text-[#E2D6BE] hover:border-[#E7BE70] hover:text-[#FFE3A0] transition-colors"
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
@@ -2851,7 +2954,7 @@ export function ArenaView({
             tabIndex={-1}
             onClick={() => setPaused(true)}
             aria-label="Pausar e menu"
-            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-white/12 bg-[#141A26] text-[#D8D1C3] hover:border-[#D4A359]/60"
+            className="arcana-iron-btn flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-[#D8B474]/26 text-[#E2D6BE] hover:border-[#E7BE70] hover:text-[#FFE3A0] transition-colors"
           >
             <Pause className="h-4 w-4" />
           </button>
@@ -2887,13 +2990,19 @@ export function ArenaView({
               <div
                 key={slot}
                 ref={(el) => { slotRefs.current[aiKey] = el; }}
-                className={`relative flex h-full min-h-0 w-full items-center justify-center rounded-lg border border-dashed bg-[#0C111B]/45 perspective-1000 transition-opacity ${
-                  targetPreview ? 'border-[#F2746B]/85' : 'border-[#D4A359]/25'
-                } ${animMap[aiKey] ?? ''} ${aiPendingKilled ? 'ring-2 ring-[#FF6E64]/80' : ''}`}
+                className={`relative flex h-full min-h-0 w-full items-center justify-center rounded-xl perspective-1000 transition-opacity ${
+                  animMap[aiKey] ?? ''
+                }`}
               >
+                <RunicSlot
+                  index={slot}
+                  elementColor={cardDef ? ELEMENTS[cardDef.element].color : c && isHiddenCard ? '#D8A756' : undefined}
+                  targetTone={targetPreview ? 'damage' : 'none'}
+                  pendingKilled={aiPendingKilled}
+                />
                 {c && isHiddenCard ? (
                   <>
-                    <div className={`h-full w-full flex items-center justify-center transition-[opacity,transform] duration-150 ${isAiFlyingSource ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100'}`}>
+                    <div className={`relative z-10 h-full w-full flex items-center justify-center transition-[opacity,transform] duration-150 ${isAiFlyingSource ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100'}`}>
                       <CardBack
                         size="board"
                         fillHeight
@@ -2914,7 +3023,7 @@ export function ArenaView({
                   </>
                 ) : c && cardDef ? (
                   <>
-                    <div className={`h-full w-full flex items-center justify-center transition-[opacity,transform] duration-150 ${isAiFlyingSource ? 'opacity-0 scale-95 pointer-events-none' : aiPendingKilled ? 'opacity-45 grayscale-[0.65] scale-95' : 'opacity-100'}`}>
+                    <div className={`relative z-10 h-full w-full flex items-center justify-center transition-[opacity,transform] duration-150 ${isAiFlyingSource ? 'opacity-0 scale-95 pointer-events-none' : aiPendingKilled ? 'opacity-45 grayscale-[0.65] scale-95' : 'opacity-100'}`}>
                       <CardView
                         card={cardDef}
                         size="board"
@@ -2945,9 +3054,9 @@ export function ArenaView({
                     type="button"
                     onClick={() => handleEnemySlotClick(slot)}
                     aria-label={`Posição inimiga ${slot + 1} vazia`}
-                    className="h-full w-full text-[11px] text-[#6E778B] hover:text-[#D4A359] transition-colors"
+                    className="relative z-10 h-full w-full rounded-xl transition-colors hover:bg-[#D8A756]/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F0C87A]"
                   >
-                    Pos. {slot + 1}
+                    <span className="sr-only">Pos. {slot + 1}</span>
                   </button>
                 )}
                 {slotPopups.map((p) => (
@@ -2969,10 +3078,13 @@ export function ArenaView({
           })}
         </div>
 
-        {/* Center Status Divider Line (matchup hint + feedback + quick Close-up 3D) */}
-        <div className="flex w-full max-w-[680px] shrink-0 items-center justify-center gap-1.5 sm:gap-2">
-          <div className="hidden sm:block h-px flex-1 bg-[#D4A359]/25" />
-          <p className="flex-1 min-w-0 sm:flex-initial sm:max-w-[490px] truncate rounded-md bg-[#0E131E]/88 px-2.5 py-1 text-center text-[10.5px] sm:text-xs text-[#DFD7C8] border border-white/8">
+        {/* Center Carved Sanctuary Battle Banner + Brass Close-Up Medallion */}
+        <div className="flex w-full max-w-[940px] shrink-0 items-center justify-center gap-2 sm:gap-3 px-1">
+          <div className="hidden md:flex flex-1 min-w-[32px] items-center gap-1.5">
+            <span className="h-px flex-1 bg-gradient-to-r from-transparent to-[#D8A756]/55" />
+            <span aria-hidden="true" className="text-[8px] text-[#D8A756]/70">◆</span>
+          </div>
+          <p className="flex-1 min-w-0 md:flex-initial md:max-w-[740px] truncate rounded-lg border border-[#D8A756]/42 bg-[#101118]/94 px-3.5 py-1.5 text-center text-[10.5px] sm:text-xs font-medium leading-normal tracking-wide text-[#F3E8D4] shadow-[0_6px_18px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,232,175,0.16)]">
             {feedback}
           </p>
           <button
@@ -2985,11 +3097,14 @@ export function ArenaView({
               !ai.board.some((c) => c !== null && !c.isHidden && c.cardId !== HIDDEN_CARD_ID)
             }
             aria-label="Abrir close-up 3D da carta"
-            className="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-md border border-[#D4A359]/40 bg-[#141A26] text-[#F4D38B] hover:border-[#D4A359] disabled:opacity-35"
+            className="arcana-iron-btn flex h-8 w-8 sm:h-8.5 sm:w-8.5 shrink-0 items-center justify-center rounded-lg border border-[#D8A756]/55 text-[#F6D68B] hover:border-[#FFE19A] disabled:opacity-35 transition-colors"
           >
-            <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            <ZoomIn className="h-4 w-4" />
           </button>
-          <div className="hidden sm:block h-px flex-1 bg-[#D4A359]/25" />
+          <div className="hidden md:flex flex-1 min-w-[32px] items-center gap-1.5">
+            <span aria-hidden="true" className="text-[8px] text-[#D8A756]/70">◆</span>
+            <span className="h-px flex-1 bg-gradient-to-l from-transparent to-[#D8A756]/55" />
+          </div>
         </div>
 
         {/* Player 3 Slots */}
@@ -3026,17 +3141,22 @@ export function ArenaView({
               <div
                 key={slot}
                 ref={(el) => { slotRefs.current[playerKey] = el; }}
-                className={`relative flex h-full min-h-0 w-full items-center justify-center rounded-lg border transition-colors perspective-1000 ${
-                  highlightEmpty
-                    ? 'border-[#E7B75F] bg-[#E7B75F]/15'
-                    : targetPreview
-                      ? 'border-[#7FE0A1]/75 bg-[#0F201B]/45'
-                      : 'border-dashed border-[#D4A359]/30 bg-[#0C111B]/50'
-                } ${animMap[playerKey] ?? ''} ${playerPendingKilled ? 'ring-2 ring-[#FF6E64]/80' : ''}`}
+                className={`relative flex h-full min-h-0 w-full items-center justify-center rounded-xl transition-colors perspective-1000 ${
+                  animMap[playerKey] ?? ''
+                }`}
               >
+                <RunicSlot
+                  index={slot}
+                  elementColor={cardDef ? ELEMENTS[cardDef.element].color : undefined}
+                  highlightSummon={Boolean(highlightEmpty)}
+                  canEvolve={Boolean(c && c.currentDef > 0 && !playerPendingKilled && c.currentDef - playerPendingDmg > 0 && affordableEvo)}
+                  targetTone={targetPreview ? 'buff' : 'none'}
+                  pendingKilled={playerPendingKilled}
+                  emptyLabel={highlightEmpty ? 'INVOCAR' : `POS. ${slot + 1}`}
+                />
                 {c && cardDef ? (
                   <>
-                    <div className={`h-full w-full flex items-center justify-center transition-[opacity,transform] duration-150 ${isPlayerFlyingSource ? 'opacity-0 scale-95 pointer-events-none' : playerPendingKilled ? 'opacity-45 grayscale-[0.65] scale-95' : 'opacity-100'}`}>
+                    <div className={`relative z-10 h-full w-full flex items-center justify-center transition-[opacity,transform] duration-150 ${isPlayerFlyingSource ? 'opacity-0 scale-95 pointer-events-none' : playerPendingKilled ? 'opacity-45 grayscale-[0.65] scale-95' : 'opacity-100'}`}>
                       <CardView
                         card={cardDef}
                         size="board"
@@ -3044,8 +3164,8 @@ export function ArenaView({
                         effectiveAttack={getEffectiveAtk(c)}
                         currentDef={Math.max(0, c.currentDef - playerPendingDmg)}
                         maxDef={c.maxDef}
-                        canEvolve={affordableEvo}
-                        canAttack={view.myTurn && !affordableEvo && !c.hasAttackedThisTurn}
+                        canEvolve={c.currentDef > 0 && !playerPendingKilled && c.currentDef - playerPendingDmg > 0 && affordableEvo}
+                        canAttack={c.currentDef > 0 && !playerPendingKilled && c.currentDef - playerPendingDmg > 0 && view.myTurn && !affordableEvo && !c.hasAttackedThisTurn}
                         hasAttacked={c.hasAttackedThisTurn}
                         relicCount={c.relics.length}
                         isAttackBuffed={isStatAttackBuffed(c, cardDef)}
@@ -3091,11 +3211,11 @@ export function ArenaView({
                     type="button"
                     onClick={() => handlePlayerSlotClick(slot)}
                     aria-label={`Posição aliada ${slot + 1} vazia`}
-                    className={`h-full w-full text-[11px] transition-colors ${
-                      highlightEmpty ? 'font-semibold text-[#F4D38B]' : 'text-[#768096] hover:text-[#D4A359]'
+                    className={`relative z-10 h-full w-full rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F0C87A] ${
+                      highlightEmpty ? 'hover:bg-[#F0C56C]/12' : 'hover:bg-[#D8A756]/8'
                     }`}
                   >
-                    {highlightEmpty ? 'Invocar' : `Pos. ${slot + 1}`}
+                    <span className="sr-only">{highlightEmpty ? 'Invocar' : `Pos. ${slot + 1}`}</span>
                   </button>
                 )}
                 {slotPopups.map((p) => (
@@ -3118,24 +3238,35 @@ export function ArenaView({
         </div>
       </main>
 
-      {/* BOTTOM THUMB DOCK: Player Vitality + Energy, Snap Hand Carousel & Full-Width Mobile CTAs */}
-      <footer className="arcana-arena-footer relative z-20 flex flex-col gap-1.5 sm:gap-2 border-t border-[#D4A359]/25 bg-[#0C1018]/96 px-2 pt-1.5 pb-safe sm:px-6 sm:py-2.5 lg:flex-row lg:items-end lg:justify-between shrink-0">
-        {/* Player Vitality & Energy Cluster (Single crisp row on mobile!) */}
-        <div className="flex items-center justify-between gap-2 sm:gap-3 lg:flex-col lg:items-start lg:gap-2 shrink-0 px-0.5 sm:px-0">
+      {/* BOTTOM FORGED SANCTUARY DOCK: Player Vitality Crest, Golden Mana Orbs, Hand Tray & Brass CTA */}
+      <footer className="arcana-dock-rail arcana-arena-footer relative z-20 flex flex-col gap-1.5 sm:gap-2 border-t border-[#D8A756]/38 px-2 pt-2 pb-safe sm:px-6 sm:py-3 lg:flex-row lg:items-end lg:justify-between shrink-0">
+        {/* Player Vitality Crest & Golden Energy Orbs */}
+        <div className="flex items-center justify-between gap-2 sm:gap-3 lg:flex-col lg:items-start lg:gap-2.5 shrink-0 px-0.5 sm:px-0 lg:min-w-[168px]">
           <div className="relative flex items-center gap-2">
             <div
               ref={playerCoreRef}
-              aria-label={`Vida do Seu Núcleo: ${Math.max(0, player.coreHp - pendingCoreDelta.player)} de ${player.maxCoreHp}`}
+              aria-label={`Vida do Seu Núcleo: ${playerDisplayHp} de ${player.maxCoreHp}`}
               title="Vida do Seu Núcleo (HP)"
-              className={`flex items-center gap-1.5 rounded-lg border border-[#F2746B]/40 bg-[#141A26] px-2 py-0.5 sm:px-2.5 sm:py-1 ${
+              className={`arcana-ruby-crest flex flex-col justify-center rounded-lg border border-[#DC7167]/60 px-2.5 py-1 sm:px-3.5 sm:py-1.5 ${
                 hpFlash.player ? 'animate-hp-flash' : ''
               }`}
             >
-              <Heart className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#F2746B]" />
-              <span className="font-mono text-base sm:text-xl font-semibold leading-none tabular-nums text-[#F6F0E4]">
-                {Math.max(0, player.coreHp - pendingCoreDelta.player)}
-              </span>
-              <span className="text-[10px] sm:text-[11px] text-[#9BA3B4]">Vida</span>
+              <div className="flex items-center gap-1.5">
+                <Heart className="h-3.5 w-3.5 sm:h-4.5 sm:w-4.5 fill-[#DF4F48] text-[#FFB2AC] drop-shadow-[0_0_7px_rgba(242,100,90,0.8)]" />
+                <span className="font-mono text-base sm:text-xl font-bold leading-none tabular-nums text-[#FFF4EA]">
+                  {playerDisplayHp}
+                </span>
+                <span className="text-[10px] sm:text-[11px] font-medium text-[#D2B9B4]">Vida</span>
+              </div>
+              <div className="mt-1 h-[3px] w-full min-w-[60px] sm:min-w-[92px] overflow-hidden rounded-full bg-black/55">
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${playerHpPct}%`,
+                    background: 'linear-gradient(90deg, #B52F2C 0%, #F57363 100%)'
+                  }}
+                />
+              </div>
             </div>
             {popups.filter((p) => p.side === 'player' && p.slot === 'core').map((p) => (
               <div
@@ -3150,21 +3281,26 @@ export function ArenaView({
           </div>
 
           <div className="flex items-center gap-2 lg:flex-col lg:items-start lg:gap-1">
-            <div className="flex items-center gap-1 text-xs font-mono tabular-nums text-[#F4D38B]">
-              <Zap className="h-3.5 w-3.5" />
+            <div className="flex items-center gap-1 text-xs font-mono font-bold tabular-nums text-[#F8D783]">
+              <Zap className="h-3.5 w-3.5 fill-[#F0B84F]/40" />
               <span>{player.energy}/{player.maxEnergy}</span>
             </div>
-            <div className="flex items-center gap-0.5 sm:gap-1" aria-label={`Energia ${player.energy} de ${player.maxEnergy}`}>
+            <div className="flex items-center gap-1" aria-label={`Energia ${player.energy} de ${player.maxEnergy}`}>
               {Array.from({ length: 10 }).map((_, i) => (
                 <span
                   key={i}
-                  className={`h-2 w-2 sm:w-2.5 rounded-[2px] ${
+                  className={`h-2.5 w-2.5 rounded-full transition-all duration-200 ${
                     i < player.energy
-                      ? 'bg-[#E7B75F]'
+                      ? 'border border-[#FFEAB0] shadow-[0_0_8px_rgba(244,196,90,0.85)]'
                       : i < player.maxEnergy
-                        ? 'border border-[#E7B75F]/55 bg-transparent'
-                        : 'bg-white/10'
+                        ? 'border border-[#D8A756]/55 bg-[#1B1710]'
+                        : 'border border-white/10 bg-black/45'
                   }`}
+                  style={
+                    i < player.energy
+                      ? { background: 'radial-gradient(circle at 32% 30%, #FFF7DB 0%, #F0B64A 52%, #9A6417 100%)' }
+                      : undefined
+                  }
                 />
               ))}
             </div>
@@ -3178,9 +3314,9 @@ export function ArenaView({
                 setInfoTab('deck');
               }}
               aria-label={`Ver cartas restantes no grimório: ${player.deckCount}`}
-              className="flex items-center gap-1 rounded-md border border-white/12 bg-[#141A26] px-2 py-1 text-[10.5px] font-mono tabular-nums text-[#D8D1C3] hover:border-[#D4A359]/60"
+              className="arcana-iron-btn flex items-center gap-1.5 rounded-md border border-[#D8B474]/28 px-2.5 py-1 text-[10.5px] font-mono font-semibold tabular-nums text-[#ECE1CB] hover:border-[#E7BE70] transition-colors"
             >
-              <Layers className="h-3 w-3 text-[#D4A359]" />
+              <Layers className="h-3 w-3 text-[#E7BE70]" />
               <span>{player.deckCount}</span>
             </button>
             <button
@@ -3191,10 +3327,25 @@ export function ArenaView({
                 setInfoTab('discard');
               }}
               aria-label={`Ver pilhas de descarte: ${player.discardCount}`}
-              className="hidden lg:inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#141A26] px-2 py-1 text-[10.5px] font-mono tabular-nums text-[#9BA3B4] hover:border-[#D4A359]/60"
+              className="arcana-iron-btn hidden lg:inline-flex items-center gap-1 rounded-md border border-[#D8B474]/20 px-2.5 py-1 text-[10.5px] font-mono tabular-nums text-[#B4A994] hover:border-[#E7BE70] transition-colors"
             >
               Desc. {player.discardCount}
             </button>
+            {player.reservedNextDrawCardId && CARD_MAP[player.reservedNextDrawCardId] && (
+              <button
+                type="button"
+                data-testid="btn-reserved-card"
+                onClick={() => {
+                  const reserved = CARD_MAP[player.reservedNextDrawCardId!];
+                  if (reserved) setSpotlight({ card: reserved, label: 'Próxima Compra Reservada' });
+                }}
+                title={`Garantida na próxima rodada: ${CARD_MAP[player.reservedNextDrawCardId].name}`}
+                className="inline-flex items-center gap-1 rounded-md border border-[#E7BE70]/55 bg-[#241C0E]/90 px-2 py-1 text-[10px] font-semibold text-[#F4D38B] hover:border-[#FFE19A] max-w-[140px]"
+              >
+                <Bookmark className="h-3 w-3 shrink-0" />
+                <span className="truncate">{CARD_MAP[player.reservedNextDrawCardId].name}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -3203,9 +3354,32 @@ export function ArenaView({
           {selectedHandIdx !== null && view.myTurn && view.phase !== 'combat' && view.status === 'playing' && (() => {
             const selCard = CARD_MAP[player.hand[selectedHandIdx]];
             if (!selCard) return null;
-            const canPlay = selCard.cost <= player.energy;
-            const canDiscard = player.energy >= DISCARD_CARD_COST;
-            const canSwap = player.energy >= SWAP_CARD_COST && player.deckCount > 0;
+            const hasPendingPick = Boolean(player.pendingDiscardOptions && player.pendingDiscardOptions.length > 0);
+            const isSwappedCard = player.swappedHandIndex === selectedHandIdx;
+            const energyGain = Math.min(selCard.cost, Math.max(0, 10 - player.energy));
+            const canPlay = selCard.cost <= player.energy && !hasPendingPick;
+            const canDiscard = !player.usedDiscardThisTurn && !isSwappedCard && !hasPendingPick;
+            const canSwap = !player.usedSwapThisTurn && player.deckCount > 0 && !hasPendingPick;
+            const discardLabel = isSwappedCard
+              ? 'Travada (troca)'
+              : player.usedDiscardThisTurn
+                ? 'Descarte usado'
+                : energyGain > 0
+                  ? `Descartar (+${energyGain}⚡)`
+                  : selCard.cost > 0
+                    ? 'Descartar (Máx ⚡)'
+                    : 'Descartar';
+            const discardTitle = isSwappedCard
+              ? 'Carta recebida na troca não pode ser descartada neste turno'
+              : player.usedDiscardThisTurn
+                ? 'Você já descartou uma carta neste turno (limite: 1x/turno)'
+                : `Devolve +${energyGain}⚡ e revela até 3 cartas do grimório para escolher 1 para a próxima rodada`;
+            const swapLabel = player.usedSwapThisTurn ? 'Troca usada' : 'Trocar (Grátis)';
+            const swapTitle = player.usedSwapThisTurn
+              ? 'Você já trocou uma carta neste turno (limite: 1x/turno)'
+              : player.deckCount === 0
+                ? 'Grimório vazio'
+                : 'Troca grátis por 1 carta aleatória do grimório (a nova carta não pode ser descartada neste turno)';
             return (
               <div
                 data-testid="hand-action-bar"
@@ -3228,21 +3402,22 @@ export function ArenaView({
                   data-testid="btn-hand-discard"
                   disabled={!canDiscard}
                   onClick={handleDiscardSelectedCard}
-                  className="min-h-[30px] inline-flex items-center gap-1 rounded-md border border-[#F28D85]/45 bg-[#2A1618] px-2 text-[11px] font-medium text-[#FFB8B1] hover:border-[#F28D85] disabled:opacity-40 whitespace-nowrap"
+                  title={discardTitle}
+                  className="min-h-[30px] inline-flex items-center gap-1 rounded-md border border-[#5EE6A0]/45 bg-[#0F241D] px-2 text-[11px] font-medium text-[#A9F2C9] hover:border-[#5EE6A0] disabled:opacity-40 whitespace-nowrap"
                 >
                   <Trash2 className="h-3 w-3" />
-                  <span>Descartar ({DISCARD_CARD_COST}⚡)</span>
+                  <span>{discardLabel}</span>
                 </button>
                 <button
                   type="button"
                   data-testid="btn-hand-swap"
                   disabled={!canSwap}
                   onClick={handleSwapSelectedCard}
-                  title={player.deckCount === 0 ? 'Grimório vazio' : `Descarta e compra 1 nova carta (${SWAP_CARD_COST}⚡)`}
+                  title={swapTitle}
                   className="min-h-[30px] inline-flex items-center gap-1 rounded-md border border-[#89CDE2]/45 bg-[#10222E] px-2 text-[11px] font-medium text-[#B8EBFF] hover:border-[#89CDE2] disabled:opacity-40 whitespace-nowrap"
                 >
                   <RefreshCw className="h-3 w-3" />
-                  <span>Trocar ({SWAP_CARD_COST}⚡)</span>
+                  <span>{swapLabel}</span>
                 </button>
                 <button
                   type="button"
@@ -3266,8 +3441,9 @@ export function ArenaView({
               const card = CARD_MAP[cardId];
               if (!card) return null;
               const playable = view.myTurn && view.phase !== 'combat' && card.cost <= player.energy;
+              const isSwappedCard = player.swappedHandIndex === idx;
               return (
-                <div key={`${cardId}-${idx}`} className="shrink-0 snap-center">
+                <div key={`${cardId}-${idx}`} className="relative shrink-0 snap-center">
                   <CardView
                     card={card}
                     size="hand"
@@ -3275,6 +3451,16 @@ export function ArenaView({
                     playable={playable}
                     onClick={() => handleHandCardClick(idx)}
                   />
+                  {isSwappedCard && (
+                    <span
+                      data-testid="swapped-card-lock"
+                      title="Recebida na troca deste turno — não pode ser descartada agora"
+                      className="pointer-events-none absolute top-[28px] right-2 z-10 inline-flex items-center gap-0.5 rounded bg-[#0E222E]/92 border border-[#89CDE2]/65 px-1 py-0.5 text-[9px] font-semibold text-[#B8EBFF] shadow"
+                    >
+                      <Lock className="h-2.5 w-2.5" />
+                      Troca
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -3286,28 +3472,36 @@ export function ArenaView({
           </div>
         </div>
 
-        {/* Thumb-Zone Turn Action Bar (single primary action — attacks trigger directly or auto-resolve on end turn) */}
-        <div className="flex items-stretch lg:flex-col lg:min-w-[160px] shrink-0">
+        {/* Embossed Antique-Brass Primary Action Button */}
+        <div className="flex items-stretch lg:flex-col lg:min-w-[196px] shrink-0">
           <button
             type="button"
             disabled={!view.myTurn || view.status !== 'playing' || autoResolving || onlineEndTurnPending || choreoRunning}
             onClick={handleEndTurn}
-            className={`w-full min-h-[42px] sm:min-h-[44px] flex items-center justify-center gap-1 rounded-xl lg:rounded-md bg-[#D4A359] px-4 text-sm font-semibold text-[#0B0E14] transition-all active:scale-[0.98] hover:bg-[#E4B870] disabled:opacity-45 whitespace-nowrap ${
+            className={`arcana-brass-cta relative overflow-hidden w-full min-h-[44px] sm:min-h-[48px] flex items-center justify-center gap-1.5 rounded-xl lg:rounded-lg border border-[#FFE4A0]/75 px-5 font-display text-[13px] sm:text-sm font-bold tracking-[0.04em] transition-all active:scale-[0.97] disabled:opacity-45 disabled:grayscale whitespace-nowrap ${
               view.myTurn && pendingAttackCount > 0 && !autoResolving && !onlineEndTurnPending
-                ? 'ring-2 ring-[#F4D38B]/70 shadow-[0_0_18px_rgba(212,163,89,0.38)]'
+                ? 'ring-2 ring-[#FFE59B]/70'
                 : ''
             }`}
           >
-            {autoResolving || onlineEndTurnPending
-              ? 'Resolvendo...'
-              : view.myTurn
-                ? pendingAttackCount > 0
-                  ? `Atacar (${pendingAttackCount}) & Passar`
-                  : 'Encerrar Turno'
-                : isOnline
-                  ? 'Turno Oponente'
-                  : 'Aguardando Bot'}
-            <ChevronRight className="h-4 w-4" />
+            {view.myTurn && pendingAttackCount > 0 && !autoResolving && !onlineEndTurnPending && (
+              <span
+                aria-hidden="true"
+                className="arcana-btn-sheen pointer-events-none absolute inset-y-0 -left-1/3 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent"
+              />
+            )}
+            <span className="relative z-10">
+              {autoResolving || onlineEndTurnPending
+                ? 'Resolvendo...'
+                : view.myTurn
+                  ? pendingAttackCount > 0
+                    ? `Atacar (${pendingAttackCount}) & Passar`
+                    : 'Encerrar Turno'
+                  : isOnline
+                    ? 'Turno Oponente'
+                    : 'Aguardando Bot'}
+            </span>
+            <ChevronRight className="relative z-10 h-4 w-4 shrink-0" />
           </button>
         </div>
       </footer>
@@ -3317,7 +3511,7 @@ export function ArenaView({
         <div className="fixed inset-0 z-30 flex items-end sm:items-stretch sm:justify-end bg-black/50 sm:bg-transparent">
           <aside
             data-testid="history-drawer"
-            className="w-full sm:w-88 max-h-[68dvh] sm:max-h-none sm:mt-[54px] rounded-t-3xl sm:rounded-none border-t sm:border-t-0 sm:border-l border-[#D4A359]/25 bg-[#0D111A]/98 p-4 flex flex-col pb-safe"
+            className="arcana-obsidian-modal w-full sm:w-88 max-h-[68dvh] sm:max-h-none sm:mt-[60px] rounded-t-3xl sm:rounded-none border-t sm:border-t-0 sm:border-l border-[#D8A756]/35 p-4 flex flex-col pb-safe"
           >
             <div className="w-10 h-1.5 rounded-full bg-white/15 mx-auto mb-3 sm:hidden" />
             <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
@@ -3363,7 +3557,7 @@ export function ArenaView({
       {/* BRANCHING EVOLUTION MODAL (Tactile Bottom Sheet on Mobile) */}
       {evolvingCreature && evolveOptions.length > 0 && (
         <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/75 sm:p-4">
-          <div className="w-full max-w-3xl max-h-[88dvh] overflow-y-auto rounded-t-3xl sm:rounded-xl border-t sm:border border-[#D4A359]/45 bg-[#111622] px-4 pt-3 pb-safe sm:p-6 shadow-2xl">
+          <div className="arcana-obsidian-modal w-full max-w-3xl max-h-[88dvh] overflow-y-auto rounded-t-3xl sm:rounded-xl border-t sm:border border-[#D8A756]/55 px-4 pt-3 pb-safe sm:p-6">
             <div className="w-10 h-1.5 rounded-full bg-white/15 mx-auto mb-3 sm:hidden" />
             <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-3.5">
               <div>
@@ -3433,7 +3627,7 @@ export function ArenaView({
       {/* PAUSE MODAL */}
       {paused && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-[#D4A359]/35 bg-[#121722] p-6 text-center shadow-2xl">
+          <div className="arcana-obsidian-modal w-full max-w-sm rounded-xl border border-[#D8A756]/50 p-6 text-center">
             <h2 className="font-display text-2xl font-bold text-[#F6F0E4]">
               {isOnline ? 'Menu da Partida' : 'Partida Pausada'}
             </h2>
@@ -3538,7 +3732,7 @@ export function ArenaView({
       {/* VICTORY / DEFEAT MODAL */}
       {view.status !== 'playing' && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[#D4A359]/50 bg-[#121722] p-7 text-center shadow-2xl">
+          <div className="arcana-obsidian-modal w-full max-w-md rounded-xl border border-[#D8A756]/60 p-7 text-center">
             <h2 className="font-display text-3xl font-bold text-[#F6F0E4]">
               {view.status === 'victory' ? 'Vitória' : 'Derrota'}
             </h2>
@@ -3547,9 +3741,13 @@ export function ArenaView({
                 ? view.status === 'victory'
                   ? 'Seu oponente se rendeu.'
                   : 'Você se rendeu desta partida.'
-                : view.status === 'victory'
-                  ? 'O Núcleo adversário colapsou sob sua estratégia.'
-                  : 'Seu Núcleo chegou a zero. Ajuste seu deck ou linha evolutiva.'}
+                : view.endReason === 'deck_empty'
+                  ? view.status === 'victory'
+                    ? 'Seu oponente ficou sem cartas para continuar o duelo.'
+                    : 'Você ficou sem cartas no grimório e perdeu o duelo.'
+                  : view.status === 'victory'
+                    ? 'O Núcleo adversário colapsou sob sua estratégia.'
+                    : 'Seu Núcleo chegou a zero. Ajuste seu deck ou linha evolutiva.'}
             </p>
             <div className="mt-6 grid grid-cols-3 gap-3 border-y border-white/10 py-4 font-mono tabular-nums">
               <div>
@@ -3667,6 +3865,14 @@ export function ArenaView({
             </span>
           </div>
         </div>
+      )}
+
+      {/* DISCARD DISCOVER MODAL (pick 1 of up to 3 deck cards for next turn) */}
+      {view.status === 'playing' && view.myTurn && view.me.pendingDiscardOptions && view.me.pendingDiscardOptions.length > 0 && (
+        <DiscardPickModal
+          options={view.me.pendingDiscardOptions}
+          onPick={handlePickDiscardOption}
+        />
       )}
 
       {/* IN-MATCH DECK / DISCARD / RULES MODAL */}

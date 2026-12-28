@@ -7,8 +7,9 @@ export type HandSizeOption = 3 | 4 | 5;
 
 export const VALID_HAND_SIZES: HandSizeOption[] = [3, 4, 5];
 export const DEFAULT_HAND_SIZE: HandSizeOption = 4;
-export const DISCARD_CARD_COST = 1;
-export const SWAP_CARD_COST = 2;
+export const DISCARD_CARD_COST = 0;
+export const SWAP_CARD_COST = 0;
+export const DISCARD_OFFER_COUNT = 3;
 export const HIDDEN_CARD_ID = '__hidden__';
 
 export function normalizeHandSize(raw: unknown): HandSizeOption {
@@ -154,6 +155,11 @@ export interface FilteredOwnPlayer {
   discardCount: number;
   discard: string[];
   board: (FilteredBoardCreature | null)[];
+  usedDiscardThisTurn: boolean;
+  usedSwapThisTurn: boolean;
+  swappedHandIndex: number | null;
+  pendingDiscardOptions: string[] | null;
+  reservedNextDrawCardId: string | null;
 }
 
 export interface FilteredOpponentPlayer {
@@ -168,6 +174,8 @@ export interface FilteredOpponentPlayer {
   discardCount: number;
   discard: string[];
   board: (FilteredBoardCreature | null)[];
+  hasReservedNextDraw: boolean;
+  hasPendingDiscardPick: boolean;
 }
 
 export interface FilteredLogEvent {
@@ -199,7 +207,7 @@ export interface FilteredGameView {
   turnDeadlineMs?: number;
   opponentConnected: boolean;
   myEvolutions: number;
-  endReason?: 'core_zero' | 'surrender' | 'disconnect_timeout';
+  endReason?: 'core_zero' | 'deck_empty' | 'surrender' | 'disconnect_timeout';
 }
 
 export type ClientActionMessage =
@@ -208,6 +216,7 @@ export type ClientActionMessage =
   | { type: 'CAST_SPELL'; handIndex: number; targetSlot?: number }
   | { type: 'EQUIP_RELIC'; handIndex: number; slot: number }
   | { type: 'DISCARD_CARD'; handIndex: number }
+  | { type: 'PICK_DISCARD'; optionIndex: number }
   | { type: 'SWAP_CARD'; handIndex: number }
   | { type: 'ATTACK'; slot: number; targetSlot?: number }
   | { type: 'ENTER_COMBAT' }
