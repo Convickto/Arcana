@@ -1121,10 +1121,11 @@ test('arcane_resonance grants +1 ATK only while attacking with 4 or more cards i
 });
 
 test('running out of cards immediately ends the match with deck_empty even when Core HP is full', () => {
-  // 1. Drawing from empty deck on turn refill -> immediate loss even at 30/30 Core HP
+  // 1. Empty deck + empty hand + empty board on turn refill -> immediate loss even at 30/30 Core HP
   let s = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
   s.players.ai.deck = [];
   s.players.ai.hand = [];
+  s.players.ai.board = [null, null, null];
   s.players.ai.coreHp = 30;
   s.players.player.coreHp = 30;
   s.activeSide = 'player';
@@ -1176,10 +1177,11 @@ test('running out of cards immediately ends the match with deck_empty even when 
   assert.equal(killRes.state.endReason, 'deck_empty');
   assert.equal(killRes.state.players.ai.coreHp, 30);
 
-  // 4. Cast spell (Correntes de Sabedoria) drawing past empty deck ends match cleanly
+  // 4. Cast spell (Correntes de Sabedoria) drawing past empty deck while 2 creatures are on the board MUST keep playing
   let sDraw = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
   sDraw.players.player.deck = ['ignis_001']; // only 1 card left, spell draws 2
   sDraw.players.player.hand = ['spell_006']; // Correntes de Sabedoria (cost 2)
+  sDraw.players.player.board = [makeTestCreature('ignis_001', 0, { revealed: true }), makeTestCreature('nympha_001', 1, { revealed: true }), null];
   sDraw.players.player.energy = 5;
   sDraw.players.player.coreHp = 30;
   sDraw.activeSide = 'player';
@@ -1187,7 +1189,32 @@ test('running out of cards immediately ends the match with deck_empty even when 
 
   const drawRes = castSpell(sDraw, 'player', 0);
   assert.equal(drawRes.ok, true);
-  assert.equal(drawRes.state.status, 'defeat');
-  assert.equal(drawRes.state.endReason, 'deck_empty');
-  assert.equal(drawRes.state.players.player.coreHp, 30);
+  assert.equal(drawRes.state.status, 'playing', 'Player with creatures on board must NOT lose when deck runs empty mid-draw');
+  assert.equal(drawRes.state.players.player.hand.includes('ignis_001'), true);
+  assert.equal(drawRes.state.players.player.deck.length, 0);
+  assert.ok(drawRes.state.log[0].text.includes('comprou 1 carta'));
+
+  // 5. Casting Correntes de Sabedoria with 0 cards left in deck AND empty board ends the match with deck_empty
+  let sEmptySpell = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  sEmptySpell.players.player.deck = [];
+  sEmptySpell.players.player.hand = ['spell_006'];
+  sEmptySpell.players.player.board = [null, null, null];
+  sEmptySpell.players.player.energy = 5;
+  sEmptySpell.activeSide = 'player';
+  sEmptySpell.phase = 'summon';
+
+  const emptySpellRes = castSpell(sEmptySpell, 'player', 0);
+  assert.equal(emptySpellRes.ok, true);
+  assert.equal(emptySpellRes.state.status, 'defeat');
+  assert.equal(emptySpellRes.state.endReason, 'deck_empty');
+
+  // 6. Empty deck + empty hand on turn refill still continues as long as a creature remains alive on the board
+  let sBoardAlive = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  sBoardAlive.players.ai.deck = [];
+  sBoardAlive.players.ai.hand = [];
+  sBoardAlive.players.ai.board = [makeTestCreature('nympha_001', 0, { revealed: true }), null, null];
+  sBoardAlive.activeSide = 'player';
+
+  const afterBoardTurn = endTurn(sBoardAlive);
+  assert.equal(afterBoardTurn.status, 'playing', 'AI with a living creature on board must NOT lose on empty draw pile refill');
 });

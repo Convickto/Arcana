@@ -112,21 +112,15 @@ function makeEvent(
   return created;
 }
 
-function drawCard(state: GameState, side: Side, count: number = 1): void {
+function drawCard(state: GameState, side: Side, count: number = 1): number {
   const p = state.players[side];
+  let drawn = 0;
   for (let i = 0; i < count; i++) {
-    if (state.status !== 'playing') return;
+    if (state.status !== 'playing') return drawn;
     if (p.deck.length === 0) {
-      // Deck-out rule: running out of cards to draw ends the match immediately,
-      // even if the player's Core is still at full HP.
-      state.status = side === 'player' ? 'defeat' : 'victory';
-      state.endReason = 'deck_empty';
-      makeEvent(state, {
-        kind: 'win',
-        side: side === 'player' ? 'ai' : 'player',
-        text: `${p.name} ficou sem cartas para comprar e perdeu o duelo.`
-      });
-      return;
+      // Running out of cards in the draw pile simply stops drawing;
+      // defeat only triggers via checkVictory/hasNoCardsLeft when deck + hand + board are ALL empty.
+      break;
     }
     const cardId = p.deck.shift()!;
     if (p.hand.length < MAX_HAND_SIZE) {
@@ -134,10 +128,12 @@ function drawCard(state: GameState, side: Side, count: number = 1): void {
       if (side === 'player' && !state.discoveredInMatch.includes(cardId)) {
         state.discoveredInMatch.push(cardId);
       }
+      drawn += 1;
     } else {
       p.discard.push(cardId);
     }
   }
+  return drawn;
 }
 
 export function createInitialGameState(
@@ -734,13 +730,15 @@ export function evolveCreature(
 
   // Trigger evolution-entry talents
   if (target.talent === 'spirit_link') {
-    drawCard(state, side, 1);
+    const drawn = drawCard(state, side, 1);
     if (state.status === 'playing') {
       makeEvent(state, {
         kind: 'draw',
         side,
         slot,
-        text: `Elo Espiritual: ${player.name} comprou 1 carta.`
+        text: drawn > 0
+          ? `Elo Espiritual: ${player.name} comprou 1 carta.`
+          : `Elo Espiritual: não há mais cartas no grimório de ${player.name}.`
       });
     }
   } else if (target.talent === 'mist_veil') {
@@ -1019,12 +1017,15 @@ export function castSpell(
       player.energy -= card.cost;
       removeHandCard(player, handIndex);
       player.discard.push(card.id);
-      drawCard(state, side, 2);
+      const drawn = drawCard(state, side, 2);
       if (state.status === 'playing') {
         makeEvent(state, {
           kind: 'draw',
           side,
-          text: `${card.name}: ${player.name} comprou 2 cartas.`
+          text:
+            drawn === 0
+              ? `${card.name}: não há mais cartas no grimório de ${player.name}.`
+              : `${card.name}: ${player.name} comprou ${drawn} ${drawn === 1 ? 'carta' : 'cartas'}.`
         });
       }
       break;
@@ -1707,16 +1708,21 @@ export function endTurn(inputState: GameState): GameState {
   // Always complete player hand up to configured handSize (3, 4, or 5) each turn
   const refillCount = Math.max(0, state.targetHandSize - nextPlayer.hand.length);
   if (refillCount > 0) {
-    drawCard(state, nextSide, refillCount);
+    const drawn = drawCard(state, nextSide, refillCount);
+    checkVictory(state);
     if (state.status !== 'playing') return state;
-    makeEvent(state, {
-      kind: 'draw',
-      side: nextSide,
-      amount: refillCount + (reservedDelivered ? 1 : 0),
-      text: reservedDelivered
-        ? `${nextPlayer.name} completou a mão (reservada + ${refillCount} ${refillCount === 1 ? 'carta' : 'cartas'}, ${nextPlayer.hand.length}/${state.targetHandSize}).`
-        : `${nextPlayer.name} completou a mão (+${refillCount} ${refillCount === 1 ? 'carta' : 'cartas'}, ${nextPlayer.hand.length}/${state.targetHandSize}).`
-    });
+    if (drawn > 0 || reservedDelivered) {
+      makeEvent(state, {
+        kind: 'draw',
+        side: nextSide,
+        amount: drawn + (reservedDelivered ? 1 : 0),
+        text: reservedDelivered
+          ? drawn > 0
+            ? `${nextPlayer.name} completou a mão (reservada + ${drawn} ${drawn === 1 ? 'carta' : 'cartas'}, ${nextPlayer.hand.length}/${state.targetHandSize}).`
+            : `${nextPlayer.name} recebeu a carta reservada (${nextPlayer.hand.length}/${state.targetHandSize}).`
+          : `${nextPlayer.name} completou a mão (+${drawn} ${drawn === 1 ? 'carta' : 'cartas'}, ${nextPlayer.hand.length}/${state.targetHandSize}).`
+      });
+    }
   }
 
   state.phase = 'summon';

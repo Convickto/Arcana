@@ -3744,7 +3744,7 @@ export function ArenaView({
                 : view.endReason === 'deck_empty'
                   ? view.status === 'victory'
                     ? 'Seu oponente ficou sem cartas para continuar o duelo.'
-                    : 'Você ficou sem cartas no grimório e perdeu o duelo.'
+                    : 'Você ficou sem cartas no baralho, na mão e na mesa e perdeu o duelo.'
                   : view.status === 'victory'
                     ? 'O Núcleo adversário colapsou sob sua estratégia.'
                     : 'Seu Núcleo chegou a zero. Ajuste seu deck ou linha evolutiva.'}

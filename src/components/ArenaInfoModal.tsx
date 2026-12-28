@@ -272,7 +272,7 @@ export function ArenaInfoModal({
                 <div className="rounded-xl border border-white/10 bg-[#141A26] p-3 space-y-1">
                   <div className="font-semibold text-[#F4D38B]">Evolução Direta & Fim de Grimório</div>
                   <p className="text-[#CFC8BB] leading-relaxed">
-                    Estágios II (5 Energia) e III (7 Energia) ficam fora do deck e evoluem após 1 turno em campo, preservando dano e relíquias. Criaturas abatidas (DEF 0) saem da mesa e não podem evoluir nem atacar. Se um jogador ficar sem cartas para comprar ou em jogo, perde imediatamente.
+                    Estágios II (5 Energia) e III (7 Energia) ficam fora do deck e evoluem após 1 turno em campo, preservando dano e relíquias. Criaturas abatidas (DEF 0) saem da mesa e não podem evoluir nem atacar. Se um jogador ficar sem cartas no baralho, na mão e na mesa ao mesmo tempo, perde imediatamente.
                   </p>
                 </div>
                 <div className="sm:col-span-2 flex items-center gap-3 rounded-xl border border-[#D4A359]/30 bg-[#141A26] p-3">
