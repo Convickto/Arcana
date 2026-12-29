@@ -53,6 +53,9 @@ import {
   CALLOUT_READ_TIMING,
   buildAttackSequence,
   buildContinuousFlightTimeline,
+  getEnemyEffectRevealMs,
+  getSpellEffectSummary,
+  matchEnemyEffectCard,
   type AttackImpactStep,
   type FlightTargetSpec,
   type RectLike
@@ -386,10 +389,11 @@ function toPreRevealSnapshot(c: BoardCreature): FilteredBoardCreature {
   };
 }
 
+const SORTED_CARDS_BY_NAME_LEN: CardDef[] = [...CARD_CATALOG].sort((a, b) => b.name.length - a.name.length);
+
 function findCardFromEventText(text: string): CardDef | undefined {
   const lower = text.toLowerCase();
-  const sorted = Object.values(CARD_MAP).sort((a, b) => b.name.length - a.name.length);
-  return sorted.find((c) => lower.includes(c.name.toLowerCase()));
+  return SORTED_CARDS_BY_NAME_LEN.find((c) => lower.includes(c.name.toLowerCase()));
 }
 
 const SPEED_CONFIG: Record<
@@ -576,6 +580,18 @@ export function ArenaView({
     setPendingKilledMap({});
     setRevealedOverrideMap({});
   }, []);
+
+  // Invariant guard: pending combat damage/KO overlays must never survive after choreography finishes
+  useEffect(() => {
+    if (!choreoRunning && !flyingCard) {
+      setPendingDamageMap((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+      setPendingKilledMap((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+      setPendingCoreDelta((prev) => (prev.player !== 0 || prev.ai !== 0 ? { player: 0, ai: 0 } : prev));
+      if (!cutIn && !onlineDrainingRef.current) {
+        setRevealedOverrideMap((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+      }
+    }
+  }, [choreoRunning, flyingCard, cutIn]);
 
   const spawnImpactRing = useCallback((side: Side, slot: number | 'core', color: string, heavy = false) => {
     const el =
@@ -851,6 +867,7 @@ export function ArenaView({
       const afterAttacker = res.state.players[attackerSide].board[slot];
       const gainedCinderFury = Boolean(afterAttacker && afterAttacker.permanentAttackBonus > rawAttacker.permanentAttackBonus);
 
+      const firedSteps = new Set<number>();
       for (let i = 0; i < steps.length; i++) {
         const step = steps[i];
         const hitTime = timeline.impactTimesMs[i] ?? 0;
@@ -861,6 +878,7 @@ export function ArenaView({
         const revealedSnap = preTarget && !preTarget.revealed ? toPreRevealSnapshot(preTarget) : undefined;
         scheduleChoreoTimer(hitTime, choreoTimersRef, () => {
           if (!alive()) return;
+          firedSteps.add(i);
           applyStepImpactFx(step, atkCard, revealedSnap);
           if (i === steps.length - 1 && gainedCinderFury) {
             pushPopup(attackerSide, slot, '+1 ATQ', 'buff', 'Fúria Crescente');
@@ -876,6 +894,32 @@ export function ArenaView({
         choreoTimersRef
       );
       if (!alive()) return;
+
+      // Invalidate this run & cancel any pending timers FIRST so a late main-thread setTimeout
+      // (common on Android Chrome when compositor onfinish beats JS timers) can never re-populate pendingDamageMap.
+      choreoRunIdRef.current += 1;
+      for (const id of choreoTimersRef.current) window.clearTimeout(id);
+      choreoTimersRef.current = [];
+
+      // Flush non-sticky feedback for any step whose timer lagged behind WAAPI onfinish
+      for (let i = 0; i < steps.length; i++) {
+        if (firedSteps.has(i)) continue;
+        const step = steps[i];
+        const isShieldBlock = step.mitigated > 0 && step.damage === 0;
+        const heavy = step.killed || step.damage >= 4 || step.isDirectCore;
+        arcanaAudio.playDamage(heavy);
+        burstSlot(step.targetSide, step.targetSlot, getDamageColor(step.targetSide, isShieldBlock), heavy ? 26 : 18, 'slash');
+        pushPopup(
+          step.targetSide,
+          step.targetSlot,
+          step.killed ? `${step.popupBadge} KO!` : step.popupBadge,
+          getDamageTone(step.targetSide, step.killed, isShieldBlock),
+          step.popupDetail
+        );
+        if (i === steps.length - 1 && gainedCinderFury) {
+          pushPopup(attackerSide, slot, '+1 ATQ', 'buff', 'Fúria Crescente');
+        }
+      }
 
       setFlyingCard(null);
       setPendingDamageMap({});
@@ -1027,6 +1071,7 @@ export function ArenaView({
         flyEl.style.height = `${sourceRect.height}px`;
       }
 
+      const firedEvs = new Set<number>();
       for (let i = 0; i < allEvs.length; i++) {
         const ev = allEvs[i];
         const hitTime = timeline.impactTimesMs[i] ?? 0;
@@ -1042,6 +1087,7 @@ export function ArenaView({
 
         scheduleChoreoTimer(hitTime, choreoTimersRef, () => {
           if (!alive()) return;
+          firedEvs.add(i);
           const isChain = i > 0;
           const amt = ev.amount ?? 1;
           const hasCasca = ev.text.includes('Casca');
@@ -1136,6 +1182,37 @@ export function ArenaView({
       );
       if (!alive()) return;
 
+      // Cancel orphaned impact timers before clearing pending overlays so late timers can never leak state
+      choreoRunIdRef.current += 1;
+      for (const id of choreoTimersRef.current) window.clearTimeout(id);
+      choreoTimersRef.current = [];
+
+      for (let i = 0; i < allEvs.length; i++) {
+        if (firedEvs.has(i)) continue;
+        const ev = allEvs[i];
+        const tsSnap: Side = ev.targetSide === 'me' ? 'player' : 'ai';
+        const isChain = i > 0;
+        const amt = ev.amount ?? 1;
+        const hasCasca = ev.text.includes('Casca');
+        const isShieldBlock = hasCasca && amt === 0;
+        const prevBoard = tsSnap === 'player' ? view.me.board : view.opponent.board;
+        const latestBoard = tsSnap === 'player' ? latestView.me.board : latestView.opponent.board;
+        const isKilled =
+          typeof ev.targetSlot === 'number' &&
+          prevBoard[ev.targetSlot] !== null &&
+          latestBoard[ev.targetSlot] === null;
+        arcanaAudio.playDamage(isKilled || amt >= 4 || ev.targetSlot === 'core');
+        if (ev.targetSlot === 'core') {
+          triggerHpFlash(tsSnap);
+          burstSlot(tsSnap, 'core', getDamageColor(tsSnap, isShieldBlock), 24, 'slash');
+          pushPopup(tsSnap, 'core', `-${amt} Vida`, getDamageTone(tsSnap, false, isShieldBlock), isChain ? 'Sequência' : 'Ataque direto');
+        } else if (typeof ev.targetSlot === 'number') {
+          burstSlot(tsSnap, ev.targetSlot, getDamageColor(tsSnap, isShieldBlock), isKilled ? 28 : 20, 'slash');
+          pushPopup(tsSnap, ev.targetSlot, isKilled ? `-${amt} KO!` : `-${amt} DEF`, getDamageTone(tsSnap, isKilled, isShieldBlock), hasCasca ? 'Casca -1' : isChain ? 'Sequência' : undefined);
+        }
+        setFeedback(ev.text);
+      }
+
       setFlyingCard(null);
       setPendingDamageMap({});
       setPendingCoreDelta({ player: 0, ai: 0 });
@@ -1194,13 +1271,21 @@ export function ArenaView({
   }, [finishCutIn, speedCfg.maxVideoMs]);
 
   const triggerCutIn = useCallback(
-    (card: CardDef, label: string, color: string, onDone?: () => void, meta?: CutInPreviewMeta) => {
+    (
+      card: CardDef,
+      label: string,
+      color: string,
+      onDone?: () => void,
+      meta?: CutInPreviewMeta,
+      minDurationMs?: number
+    ) => {
       if (cutInTimerRef.current) {
         window.clearTimeout(cutInTimerRef.current);
         cutInTimerRef.current = null;
       }
       cutInMaxVideoMsRef.current = null;
-      if (animationSpeed === 'instantaneo') {
+      const forceShow = typeof minDurationMs === 'number' && minDurationMs > 0;
+      if (animationSpeed === 'instantaneo' && !forceShow) {
         cutInDoneRef.current = null;
         cutInActiveRef.current = false;
         setCutIn(null);
@@ -1208,12 +1293,20 @@ export function ArenaView({
         if (onDone) onDone();
         return;
       }
+      const staticDuration = forceShow ? minDurationMs : speedCfg.staticMs;
       cutInDoneRef.current = onDone ?? null;
       cutInActiveRef.current = true;
       setCutInReady(!card.videoPath);
-      setCutIn({ id: cutInIdRef.current++, card, label, color, meta });
+      setCutIn({
+        id: cutInIdRef.current++,
+        card,
+        label,
+        color,
+        meta,
+        progressDurationMs: !card.videoPath && forceShow ? staticDuration : undefined
+      });
       // For videos, keep a safety timeout until onVideoReady resets the exact playback cap
-      const duration = card.videoPath ? speedCfg.maxVideoMs + 800 : speedCfg.staticMs;
+      const duration = card.videoPath ? speedCfg.maxVideoMs + 800 : staticDuration;
       cutInTimerRef.current = window.setTimeout(finishCutIn, duration);
     },
     [animationSpeed, speedCfg.maxVideoMs, speedCfg.staticMs, finishCutIn]
@@ -1551,6 +1644,67 @@ export function ArenaView({
       }
     }
 
+    // Reveal opponent spell or relic card with a minimum hold time before applying its effect
+    if (ev.side === 'opponent') {
+      const effectCard = matchEnemyEffectCard(ev, CARD_CATALOG);
+      if (effectCard) {
+        onlineDrainingRef.current = true;
+        if (effectCard.category === 'relic') {
+          arcanaAudio.playRelic();
+        } else if (effectCard.spellEffect === 'heal_creature_3' || effectCard.spellEffect === 'cleanse_and_draw') {
+          arcanaAudio.playHeal();
+        } else if (effectCard.spellEffect === 'tide_shield_2') {
+          arcanaAudio.playShield();
+        } else {
+          arcanaAudio.playSpell();
+        }
+
+        const spellMeta = effectCard.category === 'spell' ? getSpellEffectSummary(effectCard) : null;
+        let targetBadge: string | undefined;
+        if (effectCard.category === 'relic' && typeof ev.slot === 'number') {
+          const oppTarget = view.opponent.board[ev.slot];
+          targetBadge =
+            oppTarget && !oppTarget.isHidden
+              ? CARD_MAP[oppTarget.cardId]?.name
+              : `Carta Oculta · Pos. ${ev.slot + 1}`;
+        } else if (effectCard.spellEffect === 'aoe_ember_1') {
+          targetBadge = 'Seu Campo';
+        } else if (effectCard.spellEffect === 'cleanse_and_draw') {
+          targetBadge = 'Mão Inimiga';
+        } else if (effectCard.spellEffect === 'tide_shield_2') {
+          targetBadge = 'Núcleo Inimigo';
+        } else if (ev.targetSlot === 'core') {
+          targetBadge = ev.targetSide === 'me' ? 'Seu Núcleo' : 'Núcleo Inimigo';
+        } else if (typeof ev.targetSlot === 'number') {
+          const tBoard = ev.targetSide === 'me' ? view.me.board : view.opponent.board;
+          const tCreature = tBoard[ev.targetSlot];
+          targetBadge =
+            tCreature && !tCreature.isHidden
+              ? CARD_MAP[tCreature.cardId]?.name
+              : `Carta Oculta · Pos. ${ev.targetSlot + 1}`;
+        }
+
+        const revealMeta: CutInPreviewMeta = {
+          summaryText: effectCard.category === 'relic' ? getRelicEffectSummary(effectCard) : spellMeta?.summaryText,
+          summaryTone: effectCard.category === 'relic' ? 'neutral' : spellMeta?.summaryTone,
+          extraBadge: targetBadge
+        };
+        triggerCutIn(
+          effectCard,
+          effectCard.category === 'relic' ? 'RELÍQUIA INIMIGA' : 'MAGIA INIMIGA',
+          ELEMENTS[effectCard.element].color,
+          () => {
+            applyOnlineEventFx(ev, nextView);
+            onlineDrainingRef.current = false;
+            drainOnlineQueue();
+          },
+          revealMeta,
+          getEnemyEffectRevealMs(animationSpeed)
+        );
+        return;
+      }
+    }
+
     if (ev.kind === 'summon') arcanaAudio.playSummon();
     else if (ev.kind === 'reveal') arcanaAudio.playFlip();
     else if (ev.kind === 'relic') arcanaAudio.playRelic();
@@ -1558,7 +1712,7 @@ export function ArenaView({
     else if (ev.kind === 'discard') arcanaAudio.playDragRelease();
     applyOnlineEventFx(ev, nextView);
     drainOnlineQueue();
-  }, [applyOnlineEventFx, runOnlineAttackChoreography, triggerAnim, triggerCutIn, triggerEvolutionCutIn, view.me.board, view.opponent.board]);
+  }, [animationSpeed, applyOnlineEventFx, runOnlineAttackChoreography, triggerAnim, triggerCutIn, triggerEvolutionCutIn, view.me.board, view.opponent.board]);
 
   // Resume online event queue automatically after each cut-in or choreography completes
   useEffect(() => {
@@ -1789,6 +1943,7 @@ export function ArenaView({
         }
       } else if (action.type === 'relic') {
         const relicCard = CARD_MAP[game.players.ai.hand[action.handIndex]];
+        const targetAi = game.players.ai.board[action.slot];
         const res = equipRelic(game, 'ai', action.handIndex, action.slot);
         if (res.ok) {
           const relicDelta = getRelicEffectSummary(relicCard);
@@ -1802,7 +1957,26 @@ export function ArenaView({
             setGame(res.state);
           };
           arcanaAudio.playRelic();
-          commitRelic();
+          if (relicCard) {
+            const targetBadge =
+              targetAi && targetAi.revealed
+                ? CARD_MAP[targetAi.cardId]?.name
+                : `Carta Oculta · Pos. ${action.slot + 1}`;
+            triggerCutIn(
+              relicCard,
+              'RELÍQUIA INIMIGA',
+              ELEMENTS[relicCard.element].color,
+              commitRelic,
+              {
+                summaryText: relicDelta,
+                summaryTone: 'neutral',
+                extraBadge: targetBadge
+              },
+              getEnemyEffectRevealMs(animationSpeed)
+            );
+          } else {
+            commitRelic();
+          }
         } else {
           setGame(endTurn(game));
         }
@@ -1858,7 +2032,43 @@ export function ArenaView({
           } else {
             arcanaAudio.playSpell();
           }
-          commitSpell();
+          if (spellCard) {
+            const spellSummary = getSpellEffectSummary(spellCard);
+            let targetBadge: string | undefined;
+            if (spellCard.spellEffect === 'direct_damage_2') {
+              const tSlot = action.targetSlot ?? game.players.player.board.findIndex((c) => c !== null);
+              const tCreature = tSlot >= 0 ? game.players.player.board[tSlot] : null;
+              targetBadge = tCreature ? CARD_MAP[tCreature.cardId]?.name : 'Seu Núcleo';
+            } else if (spellCard.spellEffect === 'aoe_ember_1') {
+              targetBadge = 'Seu Campo';
+            } else if (spellCard.spellEffect === 'buff_attack_2' || spellCard.spellEffect === 'heal_creature_3') {
+              const allyAi = action.targetSlot !== undefined ? game.players.ai.board[action.targetSlot] : null;
+              targetBadge =
+                allyAi && allyAi.revealed
+                  ? CARD_MAP[allyAi.cardId]?.name
+                  : action.targetSlot !== undefined
+                    ? `Carta Oculta · Pos. ${action.targetSlot + 1}`
+                    : undefined;
+            } else if (spellCard.spellEffect === 'tide_shield_2') {
+              targetBadge = 'Núcleo Inimigo';
+            } else if (spellCard.spellEffect === 'cleanse_and_draw') {
+              targetBadge = 'Mão Inimiga';
+            }
+            triggerCutIn(
+              spellCard,
+              'MAGIA INIMIGA',
+              elColor,
+              commitSpell,
+              {
+                summaryText: spellSummary.summaryText,
+                summaryTone: spellSummary.summaryTone,
+                extraBadge: targetBadge
+              },
+              getEnemyEffectRevealMs(animationSpeed)
+            );
+          } else {
+            commitSpell();
+          }
         } else {
           setGame(endTurn(game));
         }
@@ -1941,7 +2151,7 @@ export function ArenaView({
     return () => {
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
     };
-  }, [isOnline, localDifficulty, game, paused, cutIn, choreoRunning, flyingCard, pushPopup, runAttackChoreography, emitEvolveFeedback, triggerAnim, burstSlot, triggerZoomPulse, triggerHpFlash, triggerCutIn, triggerEvolutionCutIn, playEndTurnHealFx]);
+  }, [isOnline, localDifficulty, game, paused, cutIn, choreoRunning, flyingCard, animationSpeed, pushPopup, runAttackChoreography, emitEvolveFeedback, triggerAnim, burstSlot, triggerZoomPulse, triggerHpFlash, triggerCutIn, triggerEvolutionCutIn, playEndTurnHealFx]);
 
   // Auto-resolve ALL remaining player board actions in strict left-to-right order (slot 0 -> 1 -> 2) on Encerrar Turno (local mode)
   useEffect(() => {
@@ -2034,7 +2244,7 @@ export function ArenaView({
         } else if (card.spellEffect === 'tide_shield_2') {
           burstSlot('player', 'core', getHealColor('player'), 26, 'rise');
           pushPopup('player', 'core', '+2 Vida', getHealTone('player'), card.name);
-          const buffedSlot = game.players.player.board.findIndex((c) => c !== null);
+          const buffedSlot = game.players.player.board.findIndex((c) => c !== null && !isCreatureDefeated(c));
           if (buffedSlot >= 0) {
             pushPopup('player', buffedSlot, '+1 DEF', 'shield', 'Muralha (turno)');
           }
@@ -2331,26 +2541,7 @@ export function ArenaView({
       return;
     }
 
-    // In combat phase -> attack!
-    if (view.phase === 'combat') {
-      if (occupied.hasAttackedThisTurn) {
-        const def = CARD_MAP[occupied.cardId];
-        if (def) {
-          setSpotlight({
-            card: def,
-            side: 'player',
-            slot,
-            label: 'Sua Criatura',
-            effectiveAttack: getEffectiveAtk(occupied),
-            currentDef: occupied.currentDef,
-            maxDef: occupied.maxDef,
-            creature: occupied,
-            opposingCreature: view.opponent.board[slot],
-            opposingBoard: view.opponent.board
-          });
-        }
-        return;
-      }
+    const launchPlayerAttack = () => {
       if (isOnline && onlineClient) {
         onlineClient.send({ type: 'ATTACK', slot });
         return;
@@ -2382,52 +2573,9 @@ export function ArenaView({
           commitAttack();
         }
       }
-      return;
-    }
+    };
 
-    // Before combat: if an affordable evolution is available, open branching evolution picker!
-    const evoCheck = canEvolveFromView(occupied);
-    if (evoCheck.allowed && evoCheck.options.some((o) => o.cost <= player.energy)) {
-      arcanaAudio.playFlip();
-      triggerHaptic('tap');
-      setEvolveSlot(slot);
-      return;
-    }
-
-    // Otherwise attack smoothly straight from main phase
-    if (!occupied.hasAttackedThisTurn) {
-      if (isOnline && onlineClient) {
-        onlineClient.send({ type: 'ATTACK', slot });
-        return;
-      }
-      if (choreoBusyRef.current) return;
-      const prevSnapshot = game;
-      const atkCard = CARD_MAP[occupied.cardId];
-      const res = resolveAttack(game, 'player', slot);
-      if (res.ok) {
-        const commitAttack = () => {
-          void runAttackChoreography('player', slot, undefined, prevSnapshot, res, () => {
-            setFeedback(res.state.log[0]?.text ?? 'Ataque resolvido.');
-            setGame(res.state);
-          });
-        };
-        arcanaAudio.playAttack(res.mod > 0);
-        const atkCreature = prevSnapshot.players.player.board[slot];
-        if (atkCard?.videoPath && atkCreature) {
-          const meta = buildLocalAttackCutInMeta(
-            atkCreature,
-            atkCard,
-            prevSnapshot.players.ai.board,
-            undefined,
-            res,
-            false
-          );
-          triggerCutIn(atkCard, 'ATAQUE', ELEMENTS[atkCard.element].color, commitAttack, meta);
-        } else {
-          commitAttack();
-        }
-      }
-    } else {
+    const openCreatureSpotlight = () => {
       const def = CARD_MAP[occupied.cardId];
       if (def) {
         setSpotlight({
@@ -2443,6 +2591,32 @@ export function ArenaView({
           opposingBoard: view.opponent.board
         });
       }
+    };
+
+    // In combat phase -> attack!
+    if (view.phase === 'combat') {
+      if (occupied.hasAttackedThisTurn) {
+        openCreatureSpotlight();
+        return;
+      }
+      launchPlayerAttack();
+      return;
+    }
+
+    // Before combat: if an affordable evolution is available, open branching evolution picker!
+    const evoCheck = canEvolveFromView(occupied);
+    if (evoCheck.allowed && evoCheck.options.some((o) => o.cost <= player.energy)) {
+      arcanaAudio.playFlip();
+      triggerHaptic('tap');
+      setEvolveSlot(slot);
+      return;
+    }
+
+    // Otherwise attack smoothly straight from main phase
+    if (!occupied.hasAttackedThisTurn) {
+      launchPlayerAttack();
+    } else {
+      openCreatureSpotlight();
     }
   };
 
@@ -3126,16 +3300,22 @@ export function ArenaView({
                 ? getCardPreviewOnCreature(selectedCard, c, 'player')
                 : null;
 
-            const opposing = ai.board[slot];
-            const attackPreview =
-              c && cardDef && !c.hasAttackedThisTurn && view.myTurn
-                ? getAttackPreview(c, opposing, ai.board, player.hand.length)
-                : null;
-
             const playerKey = `player-${slot}`;
             const isPlayerFlyingSource = flyingCard?.sourceKey === playerKey;
             const playerPendingDmg = pendingDamageMap[playerKey] ?? 0;
             const playerPendingKilled = Boolean(pendingKilledMap[playerKey]);
+
+            const opposing = ai.board[slot];
+            const attackPreview =
+              c &&
+              cardDef &&
+              c.currentDef > 0 &&
+              !playerPendingKilled &&
+              c.currentDef - playerPendingDmg > 0 &&
+              !c.hasAttackedThisTurn &&
+              view.myTurn
+                ? getAttackPreview(c, opposing, ai.board, player.hand.length)
+                : null;
 
             return (
               <div

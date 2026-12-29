@@ -57,7 +57,10 @@ export function SanctuaryBackdrop({
     [selectedElement, myTurn]
   );
 
-  // Subtle ambient elemental motes responding to board elements (paused on prefers-reduced-motion)
+  const visualsRef = useRef({ leftColor, rightColor, combatReady });
+  visualsRef.current = { leftColor, rightColor, combatReady };
+
+  // Subtle ambient elemental motes responding to board elements (paused on prefers-reduced-motion or hidden tab)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -68,14 +71,14 @@ export function SanctuaryBackdrop({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    let w = window.innerWidth;
+    let h = window.innerHeight;
     const moteCount = 34;
     const motes: AmbientMote[] = [];
 
     const resetMote = (m?: AmbientMote): AmbientMote => {
       const sideRoll = Math.random();
       const side: AmbientMote['side'] = sideRoll < 0.4 ? 'left' : sideRoll < 0.8 ? 'right' : 'center';
-      const w = window.innerWidth;
-      const h = window.innerHeight;
       const x =
         side === 'left'
           ? w * (0.02 + Math.random() * 0.22)
@@ -98,28 +101,35 @@ export function SanctuaryBackdrop({
       return obj;
     };
 
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = window.innerWidth;
+      h = window.innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+
     for (let i = 0; i < moteCount; i++) {
       motes.push(resetMote());
     }
 
-    const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(window.innerWidth * dpr);
-      canvas.height = Math.floor(window.innerHeight * dpr);
-      canvas.style.width = `${window.innerWidth}px`;
-      canvas.style.height = `${window.innerHeight}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    resize();
-    window.addEventListener('resize', resize);
-
     let rafId = 0;
     let last = performance.now();
+    let disposed = false;
+
     const tick = (now: number) => {
+      if (disposed || document.hidden) {
+        rafId = 0;
+        return;
+      }
       const dt = Math.min((now - last) / 1000, 0.05);
       last = now;
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const { leftColor: lc, rightColor: rc, combatReady: ready } = visualsRef.current;
+      const intensity = ready ? 1.25 : 0.85;
       ctx.clearRect(0, 0, w, h);
 
       for (let i = 0; i < motes.length; i++) {
@@ -134,25 +144,40 @@ export function SanctuaryBackdrop({
         }
         const t = m.life / m.maxLife;
         const fade = t < 0.2 ? t / 0.2 : t > 0.78 ? (1 - t) / 0.22 : 1;
-        const col = m.side === 'left' ? leftColor : m.side === 'right' ? rightColor : '#F0CB80';
-
-        ctx.save();
-        ctx.globalAlpha = m.alpha * fade * (combatReady ? 1.25 : 0.85);
-        ctx.fillStyle = col;
+        ctx.globalAlpha = m.alpha * fade * intensity;
+        ctx.fillStyle = m.side === 'left' ? lc : m.side === 'right' ? rc : '#F0CB80';
         ctx.beginPath();
         ctx.arc(m.x, m.y, m.size, 0, Math.PI * 2);
         ctx.fill();
-        ctx.restore();
       }
+      ctx.globalAlpha = 1;
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => {
-      window.removeEventListener('resize', resize);
-      window.cancelAnimationFrame(rafId);
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!disposed && !rafId) {
+        last = performance.now();
+        rafId = window.requestAnimationFrame(tick);
+      }
     };
-  }, [leftColor, rightColor, combatReady]);
+
+    window.addEventListener('resize', resize);
+    document.addEventListener('visibilitychange', handleVisibility);
+    if (!document.hidden) {
+      rafId = window.requestAnimationFrame(tick);
+    }
+    return () => {
+      disposed = true;
+      window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   return (
     <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden bg-[#090B10]">

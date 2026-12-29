@@ -1,9 +1,58 @@
 import type { CardDef } from '../data/cards';
 import { resolveAssetUrl } from '../utils/assets';
 
+export const MAX_BLOB_CACHE = 16;
+export const MAX_WARMED_ELEMENTS = 4;
+
 const blobUrlCache = new Map<string, string>();
 const inflightCache = new Map<string, Promise<string>>();
 const warmedElements = new Map<string, HTMLVideoElement>();
+
+function touchEntry<T>(map: Map<string, T>, key: string, value: T): void {
+  map.delete(key);
+  map.set(key, value);
+}
+
+function releaseVideoElement(el: HTMLVideoElement): void {
+  try {
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+  } catch {
+    // Ignore in constrained browser contexts
+  }
+}
+
+function revokeBlobUrl(url: string): void {
+  if (typeof URL?.revokeObjectURL === 'function' && url.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore revoke errors
+    }
+  }
+}
+
+function setBlobCacheEntry(videoPath: string, objectUrl: string): void {
+  const previous = blobUrlCache.get(videoPath);
+  if (previous && previous !== objectUrl) {
+    revokeBlobUrl(previous);
+  }
+  touchEntry(blobUrlCache, videoPath, objectUrl);
+
+  while (blobUrlCache.size > MAX_BLOB_CACHE) {
+    const oldestKey = blobUrlCache.keys().next().value as string | undefined;
+    if (!oldestKey) break;
+    const oldestUrl = blobUrlCache.get(oldestKey);
+    blobUrlCache.delete(oldestKey);
+    const warmed = warmedElements.get(oldestKey);
+    if (warmed) {
+      warmedElements.delete(oldestKey);
+      releaseVideoElement(warmed);
+    }
+    if (oldestUrl) revokeBlobUrl(oldestUrl);
+  }
+}
 
 /**
  * Pure helper returning unique MP4 videoPath URLs for cards currently on either board or in hand.
@@ -26,7 +75,13 @@ export function collectMatchVideoPaths(
   for (const id of boardCardIds) {
     const evolutions = cardMap[id]?.evolutions ?? [];
     for (const evoId of evolutions) {
-      const evp = cardMap[evoId]?.evolutionVideoPath;
+      const evoCard = cardMap[evoId];
+      const variantVp = evoCard?.evolutionVideoVariants?.[id]?.videoPath;
+      if (variantVp && !seen.has(variantVp)) {
+        seen.add(variantVp);
+        paths.push(variantVp);
+      }
+      const evp = evoCard?.evolutionVideoPath;
       if (evp && !seen.has(evp)) {
         seen.add(evp);
         paths.push(evp);
@@ -40,7 +95,10 @@ export function collectMatchVideoPaths(
  * Returns the cached in-memory Blob URL for an MP4 if preloaded, otherwise the original path.
  */
 export function getPreloadedVideoSrc(videoPath: string): string {
-  return blobUrlCache.get(videoPath) ?? videoPath;
+  const cached = blobUrlCache.get(videoPath);
+  if (!cached) return videoPath;
+  touchEntry(blobUrlCache, videoPath, cached);
+  return cached;
 }
 
 /**
@@ -57,7 +115,12 @@ export function isVideoPreloaded(videoPath: string): boolean {
 export function preloadVideo(videoPath: string): Promise<string> {
   if (!videoPath) return Promise.resolve('');
   const cached = blobUrlCache.get(videoPath);
-  if (cached) return Promise.resolve(cached);
+  if (cached) {
+    touchEntry(blobUrlCache, videoPath, cached);
+    const warmed = warmedElements.get(videoPath);
+    if (warmed) touchEntry(warmedElements, videoPath, warmed);
+    return Promise.resolve(cached);
+  }
 
   const existing = inflightCache.get(videoPath);
   if (existing) return existing;
@@ -73,7 +136,7 @@ export function preloadVideo(videoPath: string): Promise<string> {
     })
     .then((blob) => {
       const objectUrl = URL.createObjectURL(blob);
-      blobUrlCache.set(videoPath, objectUrl);
+      setBlobCacheEntry(videoPath, objectUrl);
       warmHiddenVideoElement(videoPath, objectUrl);
       return objectUrl;
     })
@@ -87,8 +150,20 @@ export function preloadVideo(videoPath: string): Promise<string> {
 }
 
 function warmHiddenVideoElement(originalPath: string, objectUrl: string): void {
-  if (typeof document === 'undefined' || warmedElements.has(originalPath)) return;
+  if (typeof document === 'undefined') return;
+  const existing = warmedElements.get(originalPath);
+  if (existing) {
+    touchEntry(warmedElements, originalPath, existing);
+    return;
+  }
   try {
+    while (warmedElements.size >= MAX_WARMED_ELEMENTS) {
+      const oldestKey = warmedElements.keys().next().value as string | undefined;
+      if (!oldestKey) break;
+      const oldestEl = warmedElements.get(oldestKey);
+      warmedElements.delete(oldestKey);
+      if (oldestEl) releaseVideoElement(oldestEl);
+    }
     const el = document.createElement('video');
     el.muted = true;
     el.playsInline = true;
@@ -113,10 +188,34 @@ export function preloadVideoUrls(paths: string[]): void {
 }
 
 /**
+ * Test helper to populate the blob cache directly for LRU eviction tests.
+ */
+export function __seedVideoBlobForTest(videoPath: string, objectUrl: string): void {
+  setBlobCacheEntry(videoPath, objectUrl);
+}
+
+/**
+ * Test helper returning current cache sizes.
+ */
+export function __getVideoPreloadStatsForTest(): { blobCount: number; warmedCount: number; inflightCount: number } {
+  return {
+    blobCount: blobUrlCache.size,
+    warmedCount: warmedElements.size,
+    inflightCount: inflightCache.size
+  };
+}
+
+/**
  * Test helper to clear the internal cache state.
  */
 export function __resetVideoPreloadCacheForTest(): void {
+  for (const el of warmedElements.values()) {
+    releaseVideoElement(el);
+  }
+  warmedElements.clear();
+  for (const url of blobUrlCache.values()) {
+    revokeBlobUrl(url);
+  }
   blobUrlCache.clear();
   inflightCache.clear();
-  warmedElements.clear();
 }

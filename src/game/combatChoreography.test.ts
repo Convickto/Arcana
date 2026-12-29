@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AI_DECK_NYMPHA_CONTROL_30, CARD_MAP, DEFAULT_PLAYER_DECK_30 } from '../data/cards';
+import { AI_DECK_NYMPHA_CONTROL_30, CARD_CATALOG, CARD_MAP, DEFAULT_PLAYER_DECK_30 } from '../data/cards';
 import { createInitialGameState, resolveAttack } from './engine';
 import {
   CALLOUT_READ_TIMING,
+  ENEMY_EFFECT_REVEAL_MIN_MS,
   buildAttackSequence,
   buildContinuousFlightTimeline,
   computeCollisionVector,
-  getChoreographyTiming
+  getChoreographyTiming,
+  getEnemyEffectRevealMs,
+  getSpellEffectSummary,
+  matchEnemyEffectCard
 } from './combatChoreography';
 
 function makeBoardCreature(cardId: string, slot: number) {
@@ -242,3 +246,59 @@ test('buildContinuousFlightTimeline holds on each impact before dashing to the n
   }
 });
 
+test('getEnemyEffectRevealMs enforces a minimum readable reveal time across all speeds', () => {
+  assert.ok(getEnemyEffectRevealMs('normal') >= getEnemyEffectRevealMs('rapido'));
+  assert.equal(getEnemyEffectRevealMs('rapido'), ENEMY_EFFECT_REVEAL_MIN_MS);
+  assert.ok(getEnemyEffectRevealMs('rapido') >= 1200);
+  assert.ok(getEnemyEffectRevealMs('instantaneo') >= 1000);
+});
+
+test('getSpellEffectSummary returns clear Portuguese summaries for every spell effect', () => {
+  assert.equal(getSpellEffectSummary(CARD_MAP.spell_001).summaryTone, 'attack_in');
+  assert.match(getSpellEffectSummary(CARD_MAP.spell_001).summaryText, /-2/);
+  assert.match(getSpellEffectSummary(CARD_MAP.spell_002).summaryText, /Todas/);
+  assert.match(getSpellEffectSummary(CARD_MAP.spell_003).summaryText, /\+2 ATQ/);
+  assert.match(getSpellEffectSummary(CARD_MAP.spell_004).summaryText, /\+3 DEF/);
+  assert.match(getSpellEffectSummary(CARD_MAP.spell_005).summaryText, /\+2 Vida/);
+  assert.match(getSpellEffectSummary(CARD_MAP.spell_006).summaryText, /\+2 Cartas/);
+});
+
+test('matchEnemyEffectCard matches enemy spells and relics without false positives on end-of-turn heals or discards', () => {
+  const spellHit = matchEnemyEffectCard(
+    { kind: 'spell', text: 'Lança de Brasa causou 2 de dano em Astris.' },
+    CARD_CATALOG
+  );
+  assert.equal(spellHit?.id, 'spell_001');
+
+  const healSpell = matchEnemyEffectCard(
+    { kind: 'heal', text: 'Guardião da Maré usou Orvalho Restaurador em uma carta oculta (Pos. 2).' },
+    CARD_CATALOG
+  );
+  assert.equal(healSpell?.id, 'spell_004');
+
+  const drawSpell = matchEnemyEffectCard(
+    { kind: 'draw', text: 'Correntes de Sabedoria: Guardião da Maré comprou 2 cartas.' },
+    CARD_CATALOG
+  );
+  assert.equal(drawSpell?.id, 'spell_006');
+
+  const relicHidden = matchEnemyEffectCard(
+    { kind: 'relic', text: 'Guardião da Maré equipou Amuleto de Pérola em carta oculta (Pos. 2).' },
+    CARD_CATALOG
+  );
+  assert.equal(relicHidden?.id, 'relic_005');
+
+  // End-of-turn passive relic heal must NOT trigger a relic reveal cut-in
+  const passiveHeal = matchEnemyEffectCard(
+    { kind: 'heal', text: 'Amuleto de Pérola (carta oculta Pos. 2): +1 Vida no Núcleo.' },
+    CARD_CATALOG
+  );
+  assert.equal(passiveHeal, null);
+
+  // Discarding a spell card must NOT trigger a spell reveal cut-in
+  const discardedSpell = matchEnemyEffectCard(
+    { kind: 'discard', text: 'Guardião da Maré descartou Lança de Brasa (+2 Energia).' },
+    CARD_CATALOG
+  );
+  assert.equal(discardedSpell, null);
+});

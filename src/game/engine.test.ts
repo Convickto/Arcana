@@ -1218,3 +1218,35 @@ test('running out of cards immediately ends the match with deck_empty even when 
   const afterBoardTurn = endTurn(sBoardAlive);
   assert.equal(afterBoardTurn.status, 'playing', 'AI with a living creature on board must NOT lose on empty draw pile refill');
 });
+
+test('defeated creatures cannot receive buff/heal spells and equipRelic reveals relic name without leaking hidden creature', () => {
+  const state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  state.players.player.energy = 10;
+  state.players.player.board = [
+    makeTestCreature('astris_001', 0, { revealed: true, currentDef: 0, maxDef: 2, damageTaken: 2 }),
+    null,
+    null
+  ];
+  state.players.player.hand = ['spell_004', 'spell_003'];
+
+  const healRes = castSpell(state, 'player', 0, 'player', 0);
+  assert.equal(healRes.ok, false);
+  assert.equal(healRes.state.players.player.board[0], null);
+
+  const buffRes = castSpell(state, 'player', 1, 'player', 0);
+  assert.equal(buffRes.ok, false);
+  assert.equal(buffRes.state.players.player.board[0], null);
+
+  // Equip relic on an unrevealed creature -> relic name visible to opponent, creature identity stays hidden
+  const sRelic = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  sRelic.players.player.energy = 10;
+  sRelic.players.player.hand = ['ignis_001', 'relic_004'];
+  const summoned = summonCreature(sRelic, 'player', 0, 0);
+  assert.equal(summoned.ok, true);
+  const equipped = equipRelic(summoned.state, 'player', 0, 0);
+  assert.equal(equipped.ok, true);
+  assert.match(equipped.state.log[0].hiddenText ?? '', /Couraça de Coral/);
+  assert.match(equipped.state.log[0].hiddenText ?? '', /carta oculta/);
+  assert.doesNotMatch(equipped.state.log[0].hiddenText ?? '', /Ignis/);
+});
+

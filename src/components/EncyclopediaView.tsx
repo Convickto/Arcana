@@ -214,7 +214,12 @@ export function EncyclopediaView({ discoveredIds, onUnlockAll }: EncyclopediaVie
                       {selected.evolutions.map((id) => {
                         const evo = CARD_MAP[id];
                         if (!evo) return null;
-                        const evoVideoIdx = selectedLineageEvoVideos.findIndex((s) => s.toCard.id === evo.id);
+                        let evoVideoIdx = selectedLineageEvoVideos.findIndex(
+                          (s) => s.toCard.id === evo.id && s.fromCard?.id === selected.id
+                        );
+                        if (evoVideoIdx < 0) {
+                          evoVideoIdx = selectedLineageEvoVideos.findIndex((s) => s.toCard.id === evo.id);
+                        }
                         return (
                           <div key={id} className="inline-flex items-stretch overflow-hidden rounded-md border border-[#D4A359]/35 bg-[#161D2B]">
                             <button

@@ -157,7 +157,7 @@ export function EvolutionVideoModal({ specs, initialIndex = 0, onClose }: Evolut
               const numTo = spec.toCard.id.split('_')[1] ?? '';
               return (
                 <button
-                  key={spec.toCard.id}
+                  key={`${spec.fromCard?.id ?? 'base'}->${spec.toCard.id}-${i}`}
                   type="button"
                   onClick={() => setIndex(i)}
                   className={`rounded-md border px-2.5 py-1.5 font-mono text-[11px] font-semibold tabular-nums text-center transition-colors ${

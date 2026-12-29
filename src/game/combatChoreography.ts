@@ -89,6 +89,77 @@ export const CALLOUT_READ_TIMING = {
   actionCadenceMs: 360
 } as const;
 
+export const ENEMY_EFFECT_REVEAL_MIN_MS = 1400;
+
+/**
+ * Guaranteed minimum display duration before an enemy spell or relic resolves,
+ * ensuring the player always sees which effect card the opponent used.
+ */
+export function getEnemyEffectRevealMs(speed: AnimationSpeed): number {
+  switch (speed) {
+    case 'normal':
+      return 1750;
+    case 'instantaneo':
+      return 1100;
+    case 'rapido':
+    default:
+      return ENEMY_EFFECT_REVEAL_MIN_MS;
+  }
+}
+
+export function getSpellEffectSummary(card: CardDef | undefined): {
+  summaryText: string;
+  summaryTone: 'attack_in' | 'heal_out' | 'neutral';
+} {
+  switch (card?.spellEffect) {
+    case 'direct_damage_2':
+      return { summaryText: '-2 DEF / Vida', summaryTone: 'attack_in' };
+    case 'aoe_ember_1':
+      return { summaryText: '-1 DEF (Todas)', summaryTone: 'attack_in' };
+    case 'buff_attack_2':
+      return { summaryText: '+2 ATQ (Turno)', summaryTone: 'heal_out' };
+    case 'heal_creature_3':
+      return { summaryText: '+3 DEF (Cura)', summaryTone: 'heal_out' };
+    case 'tide_shield_2':
+      return { summaryText: '+2 Vida · +1 DEF', summaryTone: 'heal_out' };
+    case 'cleanse_and_draw':
+      return { summaryText: '+2 Cartas', summaryTone: 'neutral' };
+    default:
+      return { summaryText: 'Efeito de Magia', summaryTone: 'neutral' };
+  }
+}
+
+const effectCatalogCache = new WeakMap<CardDef[], { spells: CardDef[]; relics: CardDef[] }>();
+
+function getSortedEffectCandidates(catalog: CardDef[], isRelic: boolean): CardDef[] {
+  let cached = effectCatalogCache.get(catalog);
+  if (!cached) {
+    cached = {
+      spells: catalog.filter((c) => c.category === 'spell').sort((a, b) => b.name.length - a.name.length),
+      relics: catalog.filter((c) => c.category === 'relic').sort((a, b) => b.name.length - a.name.length)
+    };
+    effectCatalogCache.set(catalog, cached);
+  }
+  return isRelic ? cached.relics : cached.spells;
+}
+
+/**
+ * Matches an opponent log event (`spell`, `relic`, spell-triggered `heal`, or spell-triggered `draw`)
+ * back to its exact spell/relic CardDef without leaking hidden board creatures.
+ */
+export function matchEnemyEffectCard(
+  event: { kind: string; text: string },
+  catalog: CardDef[]
+): CardDef | null {
+  const lower = event.text.toLowerCase();
+  const isRelicEvent = event.kind === 'relic';
+  const isSpellEvent = event.kind === 'spell' || event.kind === 'heal' || event.kind === 'draw';
+  if (!isRelicEvent && !isSpellEvent) return null;
+
+  const candidates = getSortedEffectCandidates(catalog, isRelicEvent);
+  return candidates.find((c) => lower.includes(c.name.toLowerCase())) ?? null;
+}
+
 export function getChoreographyTiming(speed: AnimationSpeed): ChoreographyTiming {
   switch (speed) {
     case 'instantaneo':

@@ -801,7 +801,7 @@ export function equipRelic(
     text: `${card.name} equipada em ${CARD_MAP[target.cardId]?.name}.`,
     hiddenText: target.revealed
       ? undefined
-      : `${player.name} equipou uma relíquia em carta oculta (Pos. ${slot + 1}).`
+      : `${player.name} equipou ${card.name} em carta oculta (Pos. ${slot + 1}).`
   });
 
   return { state, ok: true };
@@ -837,7 +837,7 @@ export function castSpell(
   inputState: GameState,
   side: Side,
   handIndex: number,
-  targetSide?: Side,
+  _targetSide?: Side,
   targetSlot?: number
 ): { state: GameState; ok: boolean; error?: string } {
   const state = cloneState(inputState);
@@ -940,9 +940,9 @@ export function castSpell(
       break;
     }
     case 'buff_attack_2': {
-      const slot = targetSlot ?? player.board.findIndex((c) => c !== null);
-      if (slot < 0 || !player.board[slot]) {
-        return { state, ok: false, error: 'Precisa de uma criatura aliada em campo.' };
+      const slot = targetSlot ?? player.board.findIndex((c) => c !== null && !isCreatureDefeated(c));
+      if (slot < 0 || !player.board[slot] || isCreatureDefeated(player.board[slot]!)) {
+        return { state, ok: false, error: 'Precisa de uma criatura aliada viva em campo.' };
       }
       player.energy -= card.cost;
       removeHandCard(player, handIndex);
@@ -963,9 +963,9 @@ export function castSpell(
       break;
     }
     case 'heal_creature_3': {
-      const slot = targetSlot ?? player.board.findIndex((c) => c !== null && c.damageTaken > 0);
-      if (slot < 0 || !player.board[slot]) {
-        return { state, ok: false, error: 'Escolha uma criatura aliada.' };
+      const slot = targetSlot ?? player.board.findIndex((c) => c !== null && !isCreatureDefeated(c) && c.damageTaken > 0);
+      if (slot < 0 || !player.board[slot] || isCreatureDefeated(player.board[slot]!)) {
+        return { state, ok: false, error: 'Escolha uma criatura aliada viva.' };
       }
       player.energy -= card.cost;
       removeHandCard(player, handIndex);
@@ -992,7 +992,10 @@ export function castSpell(
       removeHandCard(player, handIndex);
       player.discard.push(card.id);
       player.coreHp = Math.min(player.maxCoreHp, player.coreHp + 2);
-      const slot = targetSlot !== undefined && player.board[targetSlot] ? targetSlot : player.board.findIndex((c) => c !== null);
+      const slot =
+        targetSlot !== undefined && player.board[targetSlot] && !isCreatureDefeated(player.board[targetSlot]!)
+          ? targetSlot
+          : player.board.findIndex((c) => c !== null && !isCreatureDefeated(c));
       const protectedCreature = slot >= 0 ? player.board[slot] : null;
       if (protectedCreature) {
         protectedCreature.tempDefBonus += 1;

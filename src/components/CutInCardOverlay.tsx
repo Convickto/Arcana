@@ -300,17 +300,32 @@ export function CutInCardOverlay({
           </span>
         </div>
       ) : (
-        <div className="animate-cutin-zoom flex flex-col items-center gap-2">
-          <span
-            className="rounded-md border bg-[#0C1018]/90 px-3 py-0.5 font-display text-xs sm:text-sm font-bold tracking-[0.24em] uppercase shadow-lg backdrop-blur-sm"
-            style={{ color, borderColor: `${color}75` }}
+        <div className="animate-cutin-zoom flex flex-col items-center gap-2.5 max-w-[92vw]">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <span
+              className="rounded-md border bg-[#0C1018]/92 px-3 py-0.5 font-display text-xs sm:text-sm font-bold tracking-[0.22em] uppercase shadow-lg backdrop-blur-sm"
+              style={{ color, borderColor: `${color}80` }}
+            >
+              {label}
+            </span>
+            {meta?.extraBadge && (
+              <span
+                className={`rounded-md border px-2 py-0.5 font-mono text-[10px] sm:text-[11px] font-bold tabular-nums shadow-md ${SUMMARY_TONE_CLASS[summaryTone]}`}
+              >
+                {meta.extraBadge}
+              </span>
+            )}
+          </div>
+          <div
+            className="relative rounded-2xl p-1.5 bg-[#090C12]/80 border"
+            style={{
+              borderColor: `${color}85`,
+              boxShadow: `0 0 46px ${color}60, 0 22px 48px rgba(0,0,0,0.82)`
+            }}
           >
-            {label}
-          </span>
-          <div className="rounded-xl p-1" style={{ boxShadow: `0 0 42px ${color}66` }}>
             <CardView
               card={card}
-              size="hand"
+              size="detail"
               foil
               asElement="div"
               effectiveAttack={atk}
@@ -321,14 +336,29 @@ export function CutInCardOverlay({
               isEvolved={meta?.isEvolved}
               relicCount={meta?.relicCount}
             />
+            {cutIn.progressDurationMs && cutIn.progressDurationMs > 0 && (
+              <div className="pointer-events-none absolute inset-x-1.5 bottom-1.5 h-1 overflow-hidden rounded-full bg-black/55">
+                <div
+                  key={`static-prog-${cutIn.id}`}
+                  style={{
+                    ['--banner-duration' as string]: `${Math.round(cutIn.progressDurationMs)}ms`,
+                    background: `linear-gradient(90deg, #F4C86A 0%, ${color} 100%)`
+                  }}
+                  className="h-full w-full animate-banner-progress"
+                />
+              </div>
+            )}
           </div>
           {meta?.summaryText && (
             <span
-              className={`rounded-md border px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${SUMMARY_TONE_CLASS[summaryTone]}`}
+              className={`rounded-md border px-3 py-1 font-mono text-xs sm:text-sm font-bold tabular-nums shadow-lg ${SUMMARY_TONE_CLASS[summaryTone]}`}
             >
               {meta.summaryText}
             </span>
           )}
+          <span className="pointer-events-none fixed top-3 right-3 rounded-md border border-white/15 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-[#E6DFD2]/90 tracking-wide">
+            Toque para pular
+          </span>
         </div>
       )}
     </button>

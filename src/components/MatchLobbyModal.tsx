@@ -81,6 +81,7 @@ export function MatchLobbyModal({
   const pendingRoomClientRef = useRef<OnlineMatchClient | null>(null);
   const presenceClientRef = useRef<LobbyPresenceClient | null>(null);
   const timerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const attachRoomClientRef = useRef<((client: OnlineMatchClient) => void) | null>(null);
   const stopQueueRef = useRef<(() => void) | null>(null);
 
@@ -189,6 +190,7 @@ export function MatchLobbyModal({
       cancelQueueRef.current?.();
       pendingRoomClientRef.current?.dispose();
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
     };
   }, [progress.playerId]);
 
@@ -398,7 +400,11 @@ export function MatchLobbyModal({
     try {
       await navigator.clipboard.writeText(createdCode);
       setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 1800);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedCode(false);
+      }, 1800);
     } catch {
       // Clipboard may be restricted in iframe
     }

@@ -585,6 +585,7 @@ export class MatchRoom {
   private room: StoredRoom | null = null;
   private sockets: Partial<Record<Side, CfWebSocket>> = {};
   private socketSeat = new Map<CfWebSocket, Side>();
+  private actionChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly ctx: CfDurableObjectState, _env: Env) {}
 
@@ -700,7 +701,11 @@ export class MatchRoom {
     server.addEventListener('message', (event: Event) => {
       const data = (event as MessageEvent).data;
       if (typeof data !== 'string') return;
-      void this.handleMessage(room, server, data);
+      this.actionChain = this.actionChain
+        .then(() => this.handleMessage(room, server, data))
+        .catch(() => {
+          safeSend(server, { type: 'ERROR', message: 'Erro ao processar ação na sala.' });
+        });
     });
 
     server.addEventListener('close', handleDisconnect);

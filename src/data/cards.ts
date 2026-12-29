@@ -63,6 +63,7 @@ export interface CardDef {
   evolutionVideoPath?: string; // Transition MP4 played when evolving into this form
   evolutionVideoFrom?: string; // Source card ID depicted at the start of evolutionVideoPath
   evolutionVideoCropTop?: boolean; // Subtle top-edge zoom crop for evolution video watermark
+  evolutionVideoVariants?: Record<string, { videoPath: string; cropTop?: boolean }>; // Optional exact per-source transition overrides
   artVariant: string; // Bespoke inline SVG fallback/variant key
 }
 
@@ -134,6 +135,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_005_c06f2ac4.jpeg',
     videoPath: '/assets/aistudio/ignis_005_e9235b09.mp4',
     videoCropTop: true,
+    evolutionVideoPath: '/assets/aistudio/ignis_004para_ignis_005_e7a75df3.mp4',
+    evolutionVideoFrom: 'ignis_004',
+    evolutionVideoCropTop: true,
     artVariant: 'ignis_fox'
   },
   {
@@ -157,6 +161,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_007_24353518.jpeg',
     videoPath: '/assets/aistudio/ignis_007_b1e9dbd9.mp4',
     videoCropTop: true,
+    evolutionVideoPath: '/assets/aistudio/ignis_006para_ignis_007_eed59072.mp4',
+    evolutionVideoFrom: 'ignis_006',
+    evolutionVideoCropTop: true,
     artVariant: 'ignis_tortoise'
   },
 
@@ -185,6 +192,8 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_002_b6f5def3.jpeg',
     videoPath: '/assets/aistudio/ignis_002_c379f20a.mp4',
     videoCropTop: true,
+    evolutionVideoPath: '/assets/aistudio/ignis_001para_ignis_002_f3b86521.mp4',
+    evolutionVideoFrom: 'ignis_001',
     artVariant: 'ignis_predator'
   },
   {
@@ -210,6 +219,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_003_4c969774.jpeg',
     videoPath: '/assets/aistudio/ignis_003_5027af2b.mp4',
     videoCropTop: true,
+    evolutionVideoPath: '/assets/aistudio/ignis_002para_ignis_003_1a1d943d.mp4',
+    evolutionVideoFrom: 'ignis_002',
+    evolutionVideoCropTop: true,
     artVariant: 'ignis_guardian'
   },
   {
@@ -236,6 +248,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_004_ed786f67.jpeg',
     videoPath: '/assets/aistudio/ignis_004_fd0b9417.mp4',
     videoCropTop: true,
+    evolutionVideoPath: '/assets/aistudio/ignis_003para_ignis_004_8b8bc091.mp4',
+    evolutionVideoFrom: 'ignis_003',
+    evolutionVideoCropTop: true,
     artVariant: 'ignis_solar'
   },
   {
@@ -261,6 +276,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_006_7d037655.jpeg',
     videoPath: '/assets/aistudio/ignis_006_6e550f64.mp4',
     videoCropTop: true,
+    evolutionVideoPath: '/assets/aistudio/ignis_005para_ignis_006_0a548ae4.mp4',
+    evolutionVideoFrom: 'ignis_005',
+    evolutionVideoCropTop: true,
     artVariant: 'ignis_sulffox'
   },
   {
@@ -286,6 +304,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_008_446239d6.jpeg',
     videoPath: '/assets/aistudio/ignis_008_3a52a184.mp4',
     videoCropTop: true,
+    evolutionVideoPath: '/assets/aistudio/ignis_007para_ignis_008_4e1a88fe.mp4',
+    evolutionVideoFrom: 'ignis_007',
+    evolutionVideoCropTop: true,
     artVariant: 'ignis_colossus'
   },
   {
@@ -311,6 +332,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_009_ff03e41c.jpeg',
     videoPath: '/assets/aistudio/ignis_009_60822f61.mp4',
     videoCropTop: true,
+    evolutionVideoPath: '/assets/aistudio/ignis_008para_ignis_009_594591f8.mp4',
+    evolutionVideoFrom: 'ignis_008',
+    evolutionVideoCropTop: true,
     artVariant: 'ignis_sovereign'
   },
 
@@ -358,6 +382,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/nympha_005_99422975.jpeg',
     videoPath: '/assets/aistudio/nympha_005_6734adb5.mp4',
     videoCropTop: true,
+    // evolutionVideoPath: '/assets/aistudio/nympha_004_para_nympha_005_<hash>.mp4',
+    evolutionVideoFrom: 'nympha_004',
+    // evolutionVideoCropTop: true,
     artVariant: 'nympha_dart'
   },
   {
@@ -381,6 +408,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/nympha_007_64c11d7e.jpeg',
     videoPath: '/assets/aistudio/nympha_007_091f6b0e.mp4',
     videoCropTop: true,
+    // evolutionVideoPath: '/assets/aistudio/nympha_006_para_nympha_007_<hash>.mp4',
+    evolutionVideoFrom: 'nympha_006',
+    // evolutionVideoCropTop: true,
     artVariant: 'nympha_sentinel'
   },
 
@@ -409,6 +439,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/nympha_002_4ab850b4.jpeg',
     videoPath: '/assets/aistudio/nympha_002_e6be8556.mp4',
     videoCropTop: true,
+    // evolutionVideoPath: '/assets/aistudio/nympha_001_para_nympha_002_<hash>.mp4',
+    evolutionVideoFrom: 'nympha_001',
+    // evolutionVideoCropTop: true,
     artVariant: 'nympha_abyssal'
   },
   {
@@ -434,6 +467,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/nympha_003_a7bfe54a.jpeg',
     videoPath: '/assets/aistudio/nympha_003_8d50eb25.mp4',
     videoCropTop: true,
+    // evolutionVideoPath: '/assets/aistudio/nympha_002_para_nympha_003_<hash>.mp4',
+    evolutionVideoFrom: 'nympha_002',
+    // evolutionVideoCropTop: true,
     artVariant: 'nympha_tide'
   },
   {
@@ -460,6 +496,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/nympha_004_20e3ece1.jpeg',
     videoPath: '/assets/aistudio/nympha_004_194b82e2.mp4',
     videoCropTop: true,
+    // evolutionVideoPath: '/assets/aistudio/nympha_003_para_nympha_004_<hash>.mp4',
+    evolutionVideoFrom: 'nympha_003',
+    // evolutionVideoCropTop: true,
     artVariant: 'nympha_elder'
   },
   {
@@ -485,6 +524,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/nympha_006_d6bde847.jpeg',
     videoPath: '/assets/aistudio/nympha_006_e2ddf596.mp4',
     videoCropTop: true,
+    // evolutionVideoPath: '/assets/aistudio/nympha_005_para_nympha_006_<hash>.mp4',
+    evolutionVideoFrom: 'nympha_005',
+    // evolutionVideoCropTop: true,
     artVariant: 'nympha_spear'
   },
   {
@@ -510,6 +552,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/nympha_008_d802efd9.jpeg',
     videoPath: '/assets/aistudio/nympha_008_27714d15.mp4',
     videoCropTop: true,
+    // evolutionVideoPath: '/assets/aistudio/nympha_007_para_nympha_008_<hash>.mp4',
+    evolutionVideoFrom: 'nympha_007',
+    // evolutionVideoCropTop: true,
     artVariant: 'nympha_oracle'
   },
   {
@@ -535,6 +580,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/nympha_009_4be80340.jpeg',
     videoPath: '/assets/aistudio/nympha_009_2d6fac2a.mp4',
     videoCropTop: true,
+    // evolutionVideoPath: '/assets/aistudio/nympha_008_para_nympha_009_<hash>.mp4',
+    evolutionVideoFrom: 'nympha_008',
+    // evolutionVideoCropTop: true,
     artVariant: 'nympha_leviathan'
   },
 
@@ -558,6 +606,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Guardião esculpido em argila rúnica e musgo antigo. Resiste à investida inicial e segura a linha de frente.',
     imagePath: '/assets/cards/terra_001.jpg',
+    // videoPath: '/assets/aistudio/terra_001_<hash>.mp4',
     artVariant: 'terra_core'
   },
   {
@@ -582,6 +631,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Armadura de basalto cravada com pontas sísmicas. Quem ousa golpear sua carapaça paga em sangue.',
     imagePath: '/assets/cards/terra_002.jpg',
+    // videoPath: '/assets/aistudio/terra_002_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/terra_001_para_terra_002_<hash>.mp4',
+    evolutionVideoFrom: 'terra_001',
+    // evolutionVideoCropTop: true,
     artVariant: 'terra_ram'
   },
   {
@@ -605,6 +658,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Torre viva de pedra talhada que absorve impactos como uma fortaleza milenar.',
     imagePath: '/assets/cards/terra_003.jpg',
+    // videoPath: '/assets/aistudio/terra_003_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/terra_002_para_terra_003_<hash>.mp4',
+    evolutionVideoFrom: 'terra_002',
+    // evolutionVideoCropTop: true,
     artVariant: 'terra_citadel'
   },
   {
@@ -629,6 +686,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Cada pisada abre fissuras subterrâneas que ecoam diretamente sob o Núcleo rival.',
     imagePath: '/assets/cards/terra_004.jpg',
+    // videoPath: '/assets/aistudio/terra_004_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/terra_003_para_terra_004_<hash>.mp4',
+    evolutionVideoFrom: 'terra_003',
+    // evolutionVideoCropTop: true,
     artVariant: 'terra_quake'
   },
   {
@@ -650,6 +711,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Estátua de ardósia coberta por cristais pontiagudos que rebatem qualquer golpe descuidado.',
     imagePath: '/assets/cards/terra_005.jpg',
+    // videoPath: '/assets/aistudio/terra_005_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/terra_004_para_terra_005_<hash>.mp4',
+    evolutionVideoFrom: 'terra_004',
+    // evolutionVideoCropTop: true,
     artVariant: 'terra_golem'
   },
   {
@@ -673,6 +738,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Montanha ambulante revestida de estalagmites de quartzo e raízes petrificadas.',
     imagePath: '/assets/cards/terra_006.jpg',
+    // videoPath: '/assets/aistudio/terra_006_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/terra_005_para_terra_006_<hash>.mp4',
+    evolutionVideoFrom: 'terra_005',
+    // evolutionVideoCropTop: true,
     artVariant: 'terra_colossus'
   },
   {
@@ -694,6 +763,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Sentinela silencioso de casca mineral que pune agressores enquanto protege aliados frágeis.',
     imagePath: '/assets/cards/terra_007.jpg',
+    // videoPath: '/assets/aistudio/terra_007_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/terra_006_para_terra_007_<hash>.mp4',
+    evolutionVideoFrom: 'terra_006',
+    // evolutionVideoCropTop: true,
     artVariant: 'terra_shield'
   },
   {
@@ -717,6 +790,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Bloco megalítico gravado com runas de proteção que anula até golpes devastadores.',
     imagePath: '/assets/cards/terra_008.jpg',
+    // videoPath: '/assets/aistudio/terra_008_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/terra_007_para_terra_008_<hash>.mp4',
+    evolutionVideoFrom: 'terra_007',
+    // evolutionVideoCropTop: true,
     artVariant: 'terra_monolith'
   },
   {
@@ -740,6 +817,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'mitica',
     description: 'Soberano das profundezas tectônicas. Sua couraça viva transforma o próprio tabuleiro em uma fortaleza.',
     imagePath: '/assets/cards/terra_009.jpg',
+    // videoPath: '/assets/aistudio/terra_009_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/terra_008_para_terra_009_<hash>.mp4',
+    evolutionVideoFrom: 'terra_008',
+    // evolutionVideoCropTop: true,
     artVariant: 'terra_titan'
   },
 
@@ -763,6 +844,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Espírito veloz nascido entre correntes de altitude. Seus cortes atravessam armaduras pesadas.',
     imagePath: '/assets/cards/zephyr_001.jpg',
+    // videoPath: '/assets/aistudio/zephyr_001_<hash>.mp4',
     artVariant: 'zephyr_core'
   },
   {
@@ -787,6 +869,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Redemoinho cortante carregado de faíscas prateadas que rasga defesas sólidas.',
     imagePath: '/assets/cards/zephyr_002.jpg',
+    // videoPath: '/assets/aistudio/zephyr_002_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/zephyr_001_para_zephyr_002_<hash>.mp4',
+    evolutionVideoFrom: 'zephyr_001',
+    // evolutionVideoCropTop: true,
     artVariant: 'zephyr_storm'
   },
   {
@@ -810,6 +896,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Rajada constante que fura a retaguarda inimiga com impactos precisos ao Núcleo.',
     imagePath: '/assets/cards/zephyr_003.jpg',
+    // videoPath: '/assets/aistudio/zephyr_003_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/zephyr_002_para_zephyr_003_<hash>.mp4',
+    evolutionVideoFrom: 'zephyr_002',
+    // evolutionVideoCropTop: true,
     artVariant: 'zephyr_cyclone'
   },
   {
@@ -834,6 +924,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Mensageiro das nuvens altas que acelera o ritmo do grimório a cada ascensão.',
     imagePath: '/assets/cards/zephyr_004.jpg',
+    // videoPath: '/assets/aistudio/zephyr_004_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/zephyr_003_para_zephyr_004_<hash>.mp4',
+    evolutionVideoFrom: 'zephyr_003',
+    // evolutionVideoCropTop: true,
     artVariant: 'zephyr_celeste'
   },
   {
@@ -855,6 +949,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Ave esguia que cruza o campo num piscar de olhos para golpear o Núcleo exposto.',
     imagePath: '/assets/cards/zephyr_005.jpg',
+    // videoPath: '/assets/aistudio/zephyr_005_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/zephyr_004_para_zephyr_005_<hash>.mp4',
+    evolutionVideoFrom: 'zephyr_004',
+    // evolutionVideoCropTop: true,
     artVariant: 'zephyr_heron'
   },
   {
@@ -878,6 +976,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Predador de plumagem elétrica que mergulha diretamente através de barreiras inimigas.',
     imagePath: '/assets/cards/zephyr_006.jpg',
+    // videoPath: '/assets/aistudio/zephyr_006_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/zephyr_005_para_zephyr_006_<hash>.mp4',
+    evolutionVideoFrom: 'zephyr_005',
+    // evolutionVideoCropTop: true,
     artVariant: 'zephyr_falcon'
   },
   {
@@ -899,6 +1001,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Caçadora noturna silenciosa cujo primeiro rasante abre feridas profundas.',
     imagePath: '/assets/cards/zephyr_007.jpg',
+    // videoPath: '/assets/aistudio/zephyr_007_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/zephyr_006_para_zephyr_007_<hash>.mp4',
+    evolutionVideoFrom: 'zephyr_006',
+    // evolutionVideoCropTop: true,
     artVariant: 'zephyr_owl'
   },
   {
@@ -922,6 +1028,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Guerreira alada de lança translúcida que neutraliza defensores intactos com precisão cirúrgica.',
     imagePath: '/assets/cards/zephyr_008.jpg',
+    // videoPath: '/assets/aistudio/zephyr_008_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/zephyr_007_para_zephyr_008_<hash>.mp4',
+    evolutionVideoFrom: 'zephyr_007',
+    // evolutionVideoCropTop: true,
     artVariant: 'zephyr_valkyrie'
   },
   {
@@ -945,6 +1055,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'mitica',
     description: 'Senhor das tempestades eternas. Nenhum escudo ou espinho detém seu corte em varredura total.',
     imagePath: '/assets/cards/zephyr_009.jpg',
+    // videoPath: '/assets/aistudio/zephyr_009_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/zephyr_008_para_zephyr_009_<hash>.mp4',
+    evolutionVideoFrom: 'zephyr_008',
+    // evolutionVideoCropTop: true,
     artVariant: 'zephyr_archon'
   },
 
@@ -968,6 +1082,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Espírito da mata primitiva que espalha seiva dourada para manter o bando de pé.',
     imagePath: '/assets/cards/sylva_001.jpg',
+    // videoPath: '/assets/aistudio/sylva_001_<hash>.mp4',
     artVariant: 'sylva_core'
   },
   {
@@ -992,6 +1107,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Predadora de garras de vinha que fareja sangue e encerra combates na selva.',
     imagePath: '/assets/cards/sylva_002.jpg',
+    // videoPath: '/assets/aistudio/sylva_002_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/sylva_001_para_sylva_002_<hash>.mp4',
+    evolutionVideoFrom: 'sylva_001',
+    // evolutionVideoCropTop: true,
     artVariant: 'sylva_wild'
   },
   {
@@ -1015,6 +1134,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Árvore-espírito frondosa que renova continuamente os aliados sob sua sombra.',
     imagePath: '/assets/cards/sylva_003.jpg',
+    // videoPath: '/assets/aistudio/sylva_003_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/sylva_002_para_sylva_003_<hash>.mp4',
+    evolutionVideoFrom: 'sylva_002',
+    // evolutionVideoCropTop: true,
     artVariant: 'sylva_canopy'
   },
   {
@@ -1039,6 +1162,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Anciã de galhos iluminados que conecta o bando ao fluxo constante do deck.',
     imagePath: '/assets/cards/sylva_004.jpg',
+    // videoPath: '/assets/aistudio/sylva_004_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/sylva_003_para_sylva_004_<hash>.mp4',
+    evolutionVideoFrom: 'sylva_003',
+    // evolutionVideoCropTop: true,
     artVariant: 'sylva_sage'
   },
   {
@@ -1060,6 +1187,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Felino esmeralda que se fortalece após cada presa abatida sob o dossel.',
     imagePath: '/assets/cards/sylva_005.jpg',
+    // videoPath: '/assets/aistudio/sylva_005_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/sylva_004_para_sylva_005_<hash>.mp4',
+    evolutionVideoFrom: 'sylva_004',
+    // evolutionVideoCropTop: true,
     artVariant: 'sylva_lynx'
   },
   {
@@ -1083,6 +1214,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Besta coberta de raízes úmidas e esporos tóxicos que fica mais letal a cada abate.',
     imagePath: '/assets/cards/sylva_006.jpg',
+    // videoPath: '/assets/aistudio/sylva_006_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/sylva_005_para_sylva_006_<hash>.mp4',
+    evolutionVideoFrom: 'sylva_005',
+    // evolutionVideoCropTop: true,
     artVariant: 'sylva_beast'
   },
   {
@@ -1104,6 +1239,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Muda viva de tronco retorcido que fecha suas próprias feridas sob a luz lunar.',
     imagePath: '/assets/cards/sylva_007.jpg',
+    // videoPath: '/assets/aistudio/sylva_007_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/sylva_006_para_sylva_007_<hash>.mp4',
+    evolutionVideoFrom: 'sylva_006',
+    // evolutionVideoCropTop: true,
     artVariant: 'sylva_sprout'
   },
   {
@@ -1127,6 +1266,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Guardião florido cuja fragrância restaura a força de quem luta ao seu lado.',
     imagePath: '/assets/cards/sylva_008.jpg',
+    // videoPath: '/assets/aistudio/sylva_008_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/sylva_007_para_sylva_008_<hash>.mp4',
+    evolutionVideoFrom: 'sylva_007',
+    // evolutionVideoCropTop: true,
     artVariant: 'sylva_ent'
   },
   {
@@ -1150,6 +1293,10 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'mitica',
     description: 'Encarnação suprema da floresta ancestral. Revitaliza o campo inteiro enquanto varre os inimigos.',
     imagePath: '/assets/cards/sylva_009.jpg',
+    // videoPath: '/assets/aistudio/sylva_009_<hash>.mp4',
+    // evolutionVideoPath: '/assets/aistudio/sylva_008_para_sylva_009_<hash>.mp4',
+    evolutionVideoFrom: 'sylva_008',
+    // evolutionVideoCropTop: true,
     artVariant: 'sylva_sovereign'
   },
 
@@ -1419,6 +1566,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Causa 1 de dano a todas as criaturas inimigas em campo. Ativa Instinto Predador.',
     imagePath: '/assets/aistudio/spell_002_7c1cb1a3.jpeg',
+    // videoPath: '/assets/aistudio/spell_002_<hash>.mp4',
     artVariant: 'spell_ash'
   },
   {
@@ -1432,6 +1580,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Concede +2 ATQ neste turno a uma criatura aliada.',
     imagePath: '/assets/aistudio/spell_003_769ad3c5.jpeg',
+    // videoPath: '/assets/aistudio/spell_003_<hash>.mp4',
     artVariant: 'spell_forge'
   },
   {
@@ -1445,6 +1594,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Restaura 3 de DEF de uma criatura aliada ferida (sem ultrapassar sua DEF máxima).',
     imagePath: '/assets/aistudio/spell_004_dff94485.jpeg',
+    // videoPath: '/assets/aistudio/spell_004_<hash>.mp4',
     artVariant: 'spell_dew'
   },
   {
@@ -1458,6 +1608,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Recupera 2 de vida do seu Núcleo e protege uma criatura aliada (+1 DEF máx. temporário).',
     imagePath: '/assets/aistudio/spell_005_a8e54bde.jpeg',
+    // videoPath: '/assets/aistudio/spell_005_<hash>.mp4',
     artVariant: 'spell_wall'
   },
   {
@@ -1471,6 +1622,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Compra 2 cartas do grimório. Essencial para consistência de evoluções e combos.',
     imagePath: '/assets/aistudio/spell_006_47b09968.jpeg',
+    // videoPath: '/assets/aistudio/spell_006_<hash>.mp4',
     artVariant: 'spell_wisdom'
   },
 
@@ -1501,6 +1653,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Equipamento. Concede +2 ATQ permanente à criatura equipada.',
     imagePath: '/assets/aistudio/relic_002_8c83ffe0.jpeg',
+    // videoPath: '/assets/aistudio/relic_002_<hash>.mp4',
     artVariant: 'relic_blade'
   },
   {
@@ -1514,6 +1667,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'incomum',
     description: 'Equipamento. Concede +2 DEF máxima e restaura 2 de DEF imediata.',
     imagePath: '/assets/aistudio/relic_003_5eae9162.jpeg',
+    // videoPath: '/assets/aistudio/relic_003_<hash>.mp4',
     artVariant: 'relic_shield'
   },
   {
@@ -1527,6 +1681,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'comum',
     description: 'Equipamento. Concede +2 DEF máxima e cura 1 de dano atual.',
     imagePath: '/assets/aistudio/relic_004_8643449c.jpeg',
+    // videoPath: '/assets/aistudio/relic_004_<hash>.mp4',
     artVariant: 'relic_coral'
   },
   {
@@ -1540,6 +1695,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Equipamento. +1 DEF e regenera 1 de vida do seu Núcleo ao encerrar seu turno.',
     imagePath: '/assets/aistudio/relic_005_20e96f95.jpeg',
+    // videoPath: '/assets/aistudio/relic_005_<hash>.mp4',
     artVariant: 'relic_pearl'
   },
   {
@@ -1553,6 +1709,7 @@ export const CARD_CATALOG: CardDef[] = [
     rarity: 'rara',
     description: 'Equipamento. +1 ATQ e +1 DEF máxima. Sinergia equilibrada para qualquer linhagem.',
     imagePath: '/assets/aistudio/relic_006_a0a91f11.jpeg',
+    // videoPath: '/assets/aistudio/relic_006_<hash>.mp4',
     artVariant: 'relic_lens'
   }
 ];

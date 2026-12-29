@@ -64,11 +64,10 @@ export async function checkOnlineServerStatus(): Promise<{
   queueSize: number;
   state: OnlineProbeState;
 }> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 3500);
   try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3500);
     const res = await fetch('/api/status', { signal: controller.signal, cache: 'no-store' });
-    window.clearTimeout(timer);
     if (!res.ok) return { online: false, queueSize: 0, state: 'offline' };
     const ct = res.headers.get('content-type') ?? '';
     if (!ct.includes('application/json')) return { online: false, queueSize: 0, state: 'offline' };
@@ -81,6 +80,8 @@ export async function checkOnlineServerStatus(): Promise<{
     };
   } catch {
     return { online: false, queueSize: 0, state: 'error' };
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
@@ -91,6 +92,7 @@ export async function checkOnlineServerStatus(): Promise<{
 export class OnlineMatchClient {
   private ws: WebSocket | null = null;
   private heartbeatTimer: number | null = null;
+  private reconnectTimer: number | null = null;
   private disposed = false;
   private reconnectUsed = false;
   private callbacks: OnlineClientCallbacks = {};
@@ -160,7 +162,11 @@ export class OnlineMatchClient {
         if (this.disposed) return;
         if (!this.reconnectUsed) {
           this.reconnectUsed = true;
-          window.setTimeout(() => this.connect(), 1200);
+          if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = window.setTimeout(() => {
+            this.reconnectTimer = null;
+            this.connect();
+          }, 1200);
           return;
         }
         this.callbacks.onClose?.();
@@ -202,6 +208,10 @@ export class OnlineMatchClient {
   public dispose(): void {
     this.disposed = true;
     this.stopHeartbeat();
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.ws) {
       try {
         this.ws.close(1000, 'client_exit');

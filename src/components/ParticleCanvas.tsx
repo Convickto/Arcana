@@ -37,7 +37,10 @@ const POOL_SIZE = 240;
 
 export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(function ParticleCanvas(_, ref) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const sizeRef = useRef({ width: 0, height: 0, dpr: 1 });
   const poolRef = useRef<Particle[]>([]);
+  const timersRef = useRef<number[]>([]);
   const cursorRef = useRef(0);
   const rafRef = useRef<number | null>(null);
   const runningRef = useRef(false);
@@ -78,12 +81,7 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(function Particle
     lastTimeRef.current = performance.now();
 
     const tick = (now: number) => {
-      const canvas = canvasRef.current;
-      if (!canvas) {
-        runningRef.current = false;
-        return;
-      }
-      const ctx = canvas.getContext('2d');
+      const ctx = ctxRef.current;
       if (!ctx) {
         runningRef.current = false;
         return;
@@ -93,9 +91,7 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(function Particle
       lastTimeRef.current = now;
       const dt = Math.min(rawDt, 0.05);
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const width = canvas.width / dpr;
-      const height = canvas.height / dpr;
+      const { width, height, dpr } = sizeRef.current;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
@@ -116,14 +112,12 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(function Particle
 
         if (p.kind === 'ring') {
           const radius = p.size + progress * 92;
-          ctx.save();
           ctx.globalAlpha = p.alpha * 0.85;
           ctx.strokeStyle = p.color;
           ctx.lineWidth = Math.max(1, 5 * (1 - progress));
           ctx.beginPath();
           ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.restore();
           continue;
         }
 
@@ -132,7 +126,6 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(function Particle
         p.y += p.vy * dt;
         p.vx *= 0.985;
 
-        ctx.save();
         ctx.globalAlpha = p.alpha;
         ctx.fillStyle = p.color;
         if (p.kind === 'spark') {
@@ -145,9 +138,10 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(function Particle
           ctx.translate(p.x, p.y);
           ctx.rotate(p.life * 4.5);
           ctx.fillRect(-s * 0.5, -s * 0.5, s, s);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         }
-        ctx.restore();
       }
+      ctx.globalAlpha = 1;
 
       if (anyActive) {
         rafRef.current = window.requestAnimationFrame(tick);
@@ -161,6 +155,8 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(function Particle
   };
 
   useEffect(() => {
+    const canvas = canvasRef.current;
+    ctxRef.current = canvas ? canvas.getContext('2d') : null;
     poolRef.current = Array.from({ length: POOL_SIZE }, () => ({
       active: false,
       x: 0,
@@ -177,19 +173,26 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(function Particle
     }));
 
     const resize = () => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
+      const el = canvasRef.current;
+      if (!el) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(window.innerWidth * dpr);
-      canvas.height = Math.floor(window.innerHeight * dpr);
-      canvas.style.width = `${window.innerWidth}px`;
-      canvas.style.height = `${window.innerHeight}px`;
+      const width = window.innerWidth;
+      const height = window.innerHeight;
+      sizeRef.current = { width, height, dpr };
+      el.width = Math.floor(width * dpr);
+      el.height = Math.floor(height * dpr);
+      el.style.width = `${width}px`;
+      el.style.height = `${height}px`;
     };
     resize();
     window.addEventListener('resize', resize);
     return () => {
       window.removeEventListener('resize', resize);
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+      for (const id of timersRef.current) window.clearTimeout(id);
+      timersRef.current = [];
+      ctxRef.current = null;
+      runningRef.current = false;
     };
   }, []);
 
@@ -226,16 +229,20 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(function Particle
   useImperativeHandle(ref, () => ({
     burst,
     burstNormalized(nx, ny, color, count = 22, style = 'radial') {
-      burst(nx * window.innerWidth, ny * window.innerHeight, color, count, style);
+      const { width, height } = sizeRef.current;
+      burst(nx * (width || window.innerWidth), ny * (height || window.innerHeight), color, count, style);
     },
     confettiVictory() {
       const palette = ['#F4C86A', '#E05230', '#3A9BBF', '#FFF4D4', '#9A7CCF'];
       for (let b = 0; b < 4; b++) {
-        window.setTimeout(() => {
-          const x = window.innerWidth * (0.2 + b * 0.2);
-          const y = window.innerHeight * 0.32;
+        const id = window.setTimeout(() => {
+          timersRef.current = timersRef.current.filter((t) => t !== id);
+          const { width, height } = sizeRef.current;
+          const x = (width || window.innerWidth) * (0.2 + b * 0.2);
+          const y = (height || window.innerHeight) * 0.32;
           burst(x, y, palette[b % palette.length], 28, 'radial');
         }, b * 140);
+        timersRef.current.push(id);
       }
     }
   }));

@@ -110,10 +110,10 @@ class ArcanaAudio {
     bus: 'sfx' | 'bgm' = 'sfx',
     filterFreq?: number
   ): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
     if (bus === 'sfx' && this._muted) return;
     if (bus === 'bgm' && (this._muted || this._bgmMuted)) return;
+    const ctx = bus === 'bgm' ? this.ctx : this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
 
     const targetBus = bus === 'bgm' ? this.bgmGain : this.sfxGain;
     if (!targetBus) return;
@@ -121,6 +121,7 @@ class ArcanaAudio {
     const now = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
+    let filter: BiquadFilterNode | null = null;
     osc.type = type;
     osc.frequency.setValueAtTime(Math.max(24, freq), now);
     if (endFreq !== freq) {
@@ -132,7 +133,7 @@ class ArcanaAudio {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
     if (filterFreq) {
-      const filter = ctx.createBiquadFilter();
+      filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
       filter.frequency.setValueAtTime(filterFreq, now);
       osc.connect(filter);
@@ -142,6 +143,15 @@ class ArcanaAudio {
     }
 
     gain.connect(targetBus);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        filter?.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
     osc.start(now);
     osc.stop(now + duration + 0.03);
   }
@@ -180,6 +190,15 @@ class ArcanaAudio {
     filter.connect(gain);
     gain.connect(this.sfxGain);
 
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
     src.start(now, Math.random() * 0.35, duration + 0.02);
     src.stop(now + duration + 0.03);
   }

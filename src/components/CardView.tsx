@@ -3,6 +3,7 @@ import { EyeOff, Play, Shield, Swords, Zap } from 'lucide-react';
 import type { CardDef } from '../data/cards';
 import { getCardEffectIconMeta } from '../data/effectIcons';
 import { ELEMENTS } from '../data/elements';
+import { hasCardEvolutionVideo } from '../game/evolutionVideo';
 import { CardArt } from './CardArt';
 import { EffectGlyph } from './EffectGlyph';
 
@@ -215,7 +216,7 @@ export const CardView = memo(function CardView({
           style={{ boxShadow: 'inset 0 0 14px rgba(0,0,0,0.58)' }}
         />
 
-        {(card.videoPath || card.evolutionVideoPath) && !playVideo && size !== 'board' && (
+        {(card.videoPath || hasCardEvolutionVideo(card)) && !playVideo && size !== 'board' && (
           <span
             aria-label={card.videoPath ? 'Carta com animação de ação' : 'Carta com animação de evolução'}
             title={card.videoPath ? 'Possui animação de ação' : 'Possui animação de evolução'}

@@ -60,6 +60,17 @@ test('every card videoPath, evolutionVideoPath and imagePath pointing to /assets
       const diskPath = path.join(process.cwd(), 'public', card.evolutionVideoPath);
       assert.ok(fs.existsSync(diskPath), `Missing evolution video file for ${card.id}: ${diskPath}`);
     }
+    if (card.evolutionVideoVariants) {
+      for (const [fromId, variant] of Object.entries(card.evolutionVideoVariants)) {
+        if (variant.videoPath.startsWith('/assets/aistudio/')) {
+          const diskPath = path.join(process.cwd(), 'public', variant.videoPath);
+          assert.ok(
+            fs.existsSync(diskPath),
+            `Missing evolution variant video file for ${fromId}->${card.id}: ${diskPath}`
+          );
+        }
+      }
+    }
     if (card.imagePath?.startsWith('/assets/aistudio/') || card.imagePath?.startsWith('/assets/cards/')) {
       const diskPath = path.join(process.cwd(), 'public', card.imagePath);
       assert.ok(fs.existsSync(diskPath), `Missing image file for ${card.id}: ${diskPath}`);
@@ -84,6 +95,26 @@ test('all 8 Astris evolution transitions (astris_001 -> astris_009) have MP4 evo
     assert.ok(card.evolutionVideoPath?.endsWith('.mp4'), `${toId} should have an .mp4 evolutionVideoPath`);
     assert.equal(card.evolutionVideoFrom, fromId, `${toId} evolutionVideoFrom should be ${fromId}`);
     assert.equal(card.evolutionVideoCropTop, true, `${toId} should crop top watermark`);
+  }
+});
+
+test('all 8 Ignis evolution transitions (ignis_001 -> ignis_009) have MP4 evolutionVideoPath with crop enabled on watermarked clips', () => {
+  const expectedPairs = [
+    ['ignis_001', 'ignis_002', false],
+    ['ignis_002', 'ignis_003', true],
+    ['ignis_003', 'ignis_004', true],
+    ['ignis_004', 'ignis_005', true],
+    ['ignis_005', 'ignis_006', true],
+    ['ignis_006', 'ignis_007', true],
+    ['ignis_007', 'ignis_008', true],
+    ['ignis_008', 'ignis_009', true]
+  ] as const;
+  for (const [fromId, toId, expectCrop] of expectedPairs) {
+    const card = CARD_CATALOG.find((c) => c.id === toId);
+    assert.ok(card, `Missing card ${toId}`);
+    assert.ok(card.evolutionVideoPath?.endsWith('.mp4'), `${toId} should have an .mp4 evolutionVideoPath`);
+    assert.equal(card.evolutionVideoFrom, fromId, `${toId} evolutionVideoFrom should be ${fromId}`);
+    assert.equal(Boolean(card.evolutionVideoCropTop), expectCrop, `${toId} evolutionVideoCropTop mismatch`);
   }
 });
 
@@ -147,4 +178,23 @@ test('all 4 new lineages (astris, sylva, terra, zephyr) each have 9 unique image
     const paths = new Set(cards.map((c) => c.imagePath));
     assert.equal(paths.size, 9, `Expected 9 unique ${lineage} image paths, got ${paths.size}`);
   }
+});
+
+test('all 6 creature lineages have sequential 001->009 evolutionVideoFrom slots prepared and existing spell/relic videos preserved', () => {
+  const byId = new Map(CARD_CATALOG.map((c) => [c.id, c]));
+  for (const lineage of ['ignis', 'nympha', 'terra', 'zephyr', 'sylva', 'astris'] as const) {
+    for (let i = 2; i <= 9; i += 1) {
+      const fromId = `${lineage}_00${i - 1}`;
+      const toId = `${lineage}_00${i}`;
+      const card = byId.get(toId);
+      assert.ok(card, `Missing card ${toId}`);
+      assert.equal(
+        card.evolutionVideoFrom,
+        fromId,
+        `${toId} should have sequential evolutionVideoFrom set to ${fromId}`
+      );
+    }
+  }
+  assert.ok(byId.get('spell_001')?.videoPath?.endsWith('.mp4'), 'spell_001 videoPath must remain intact');
+  assert.ok(byId.get('relic_001')?.videoPath?.endsWith('.mp4'), 'relic_001 videoPath must remain intact');
 });
