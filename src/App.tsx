@@ -38,6 +38,7 @@ import { AnalysisView } from './components/AnalysisView';
 import { SimulatorView } from './components/SimulatorView';
 import { EncyclopediaView } from './components/EncyclopediaView';
 import { DeckBuilderView } from './components/DeckBuilderView';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 type MatchConfig =
   | { mode: 'local'; difficulty: BotDifficulty; initialNotice?: string }
@@ -458,6 +459,7 @@ export default function App() {
           onClose={() => setHistoryOpen(false)}
         />
       )}
+      <OfflineIndicator />
     </div>
   );
 }

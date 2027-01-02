@@ -5,6 +5,7 @@ import { VALID_HAND_SIZES, type HandSizeOption } from '../shared/protocol';
 import { APP_VERSION } from '../shared/version';
 import { resolveAssetUrl } from '../utils/assets';
 import { BgmVolumeControl } from './BgmVolumeControl';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type AppScreen = 'title' | 'arena' | 'analysis' | 'simulator' | 'encyclopedia' | 'deckbuilder';
 
@@ -76,6 +77,7 @@ export function TitleScreen({
             <span>Vitórias: {matchesWon}</span>
           </div>
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <PWAInstallButton />
             <BgmVolumeControl variant="popover" size="title" testIdPrefix="title-bgm" />
             <button
               type="button"

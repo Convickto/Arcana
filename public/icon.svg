@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="46%" r="65%">
+      <stop offset="0%" stop-color="#1E1824"/>
+      <stop offset="55%" stop-color="#0D111A"/>
+      <stop offset="100%" stop-color="#07090E"/>
+    </radialGradient>
+    <radialGradient id="corona" cx="50%" cy="48%" r="36%">
+      <stop offset="0%" stop-color="#F8DC96" stop-opacity="0.45"/>
+      <stop offset="48%" stop-color="#D4A359" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#D4A359" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="brass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF0C4"/>
+      <stop offset="48%" stop-color="#D8A756"/>
+      <stop offset="100%" stop-color="#7D5620"/>
+    </linearGradient>
+    <linearGradient id="brass-inner" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8C6429"/>
+      <stop offset="55%" stop-color="#F4E2B8"/>
+      <stop offset="100%" stop-color="#D4A359"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#bg)"/>
+  <circle cx="256" cy="248" r="172" fill="url(#corona)"/>
+  <!-- Eclipse ring -->
+  <circle cx="256" cy="248" r="142" fill="#06080D" stroke="url(#brass)" stroke-width="6"/>
+  <circle cx="256" cy="248" r="154" fill="none" stroke="#F4E2B8" stroke-opacity="0.28" stroke-width="2"/>
+  <!-- Outer brass diamond crest -->
+  <polygon points="256,78 378,248 256,418 134,248" fill="#0B0E14" fill-opacity="0.82" stroke="url(#brass)" stroke-width="14" stroke-linejoin="round"/>
+  <!-- Inner harmonic diamond -->
+  <polygon points="256,128 334,248 256,368 178,248" fill="#D4A359" fill-opacity="0.18" stroke="url(#brass-inner)" stroke-width="6" stroke-linejoin="round"/>
+  <!-- Six elemental rays -->
+  <g stroke="#F4E2B8" stroke-opacity="0.55" stroke-width="3" stroke-linecap="round">
+    <line x1="256" y1="62" x2="256" y2="96"/>
+    <line x1="256" y1="400" x2="256" y2="434"/>
+    <line x1="108" y1="248" x2="146" y2="248"/>
+    <line x1="366" y1="248" x2="404" y2="248"/>
+  </g>
+  <!-- Core ember star -->
+  <polygon points="256,204 272,238 308,248 272,258 256,292 240,258 204,248 240,238" fill="url(#brass)"/>
+  <circle cx="256" cy="248" r="14" fill="#FFF7DE"/>
+</svg>
