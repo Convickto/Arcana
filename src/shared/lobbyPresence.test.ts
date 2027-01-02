@@ -6,7 +6,9 @@ import {
   CHALLENGE_TTL_MS,
   createChallenge,
   createLobbyRegistryState,
+  findBestQueueOpponentIndex,
   pruneExpiredChallenges,
+  releaseBusyPlayers,
   removePlayerFromLobby,
   respondToChallenge
 } from './lobbyPresence';
@@ -42,8 +44,9 @@ test('createChallenge blocks self-challenge, double challenges, and offline/busy
   assert.equal(createChallenge(state, 'p1', 'missing', 'c1', 100).ok, false);
   assert.equal(createChallenge(state, 'p1', 'p3', 'c2', 100).ok, false);
 
-  const first = createChallenge(state, 'p1', 'p2', 'c3', 100);
+  const first = createChallenge(state, 'p1', 'p2', 'c3', 100, CHALLENGE_TTL_MS, 5);
   assert.equal(first.ok, true);
+  if (first.ok) assert.equal(first.challenge.handSize, 5);
   assert.equal(createChallenge(state, 'p1', 'p2', 'c4', 200).ok, false);
   assert.equal(createChallenge(state, 'p2', 'p1', 'c5', 200).ok, false);
 });
@@ -99,4 +102,27 @@ test('cancelChallenge, pruneExpiredChallenges, and removePlayerFromLobby release
   assert.equal(affected[0].fromPlayerId, 'p1');
   assert.equal(state.players.has('p2'), false);
   assert.equal(state.challenges.size, 0);
+});
+
+test('findBestQueueOpponentIndex enforces handSize consensus and releaseBusyPlayers frees busy seats', () => {
+  const queue = [
+    { playerId: 'q1', level: 5, handSize: 3 as const },
+    { playerId: 'q2', level: 10, handSize: 5 as const },
+    { playerId: 'q3', level: 4, handSize: 5 as const }
+  ];
+  assert.equal(findBestQueueOpponentIndex(queue, 5, 4), -1);
+  assert.equal(findBestQueueOpponentIndex(queue, 5, 3), 0);
+  assert.equal(findBestQueueOpponentIndex(queue, 5, 5), 2);
+
+  const state = createLobbyRegistryState();
+  state.players.set('p1', { playerId: 'p1', nickname: 'Alice', level: 1, status: 'busy' });
+  state.players.set('p2', { playerId: 'p2', nickname: 'Bruno', level: 2, status: 'busy' });
+  state.players.set('p3', { playerId: 'p3', nickname: 'Carlos', level: 3, status: 'available' });
+
+  const changed = releaseBusyPlayers(state, ['p1', 'p2', 'p3']);
+  assert.equal(changed, true);
+  assert.equal(state.players.get('p1')?.status, 'available');
+  assert.equal(state.players.get('p2')?.status, 'available');
+  assert.equal(state.players.get('p3')?.status, 'available');
+  assert.equal(releaseBusyPlayers(state, ['p1']), false);
 });

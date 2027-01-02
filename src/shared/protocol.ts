@@ -187,6 +187,11 @@ export interface FilteredLogEvent {
   targetSlot?: number | 'core';
   amount?: number;
   text: string;
+  cardId?: string;
+  fromCardId?: string;
+  relicId?: string;
+  effectTag?: 'chain' | 'solar_surge' | 'stone_thorns';
+  mitigated?: boolean;
 }
 
 /**
@@ -211,17 +216,17 @@ export interface FilteredGameView {
 }
 
 export type ClientActionMessage =
-  | { type: 'SUMMON'; handIndex: number; slot: number }
-  | { type: 'EVOLVE'; slot: number; targetId: string }
-  | { type: 'CAST_SPELL'; handIndex: number; targetSlot?: number }
-  | { type: 'EQUIP_RELIC'; handIndex: number; slot: number }
-  | { type: 'DISCARD_CARD'; handIndex: number }
-  | { type: 'PICK_DISCARD'; optionIndex: number }
-  | { type: 'SWAP_CARD'; handIndex: number }
-  | { type: 'ATTACK'; slot: number; targetSlot?: number }
-  | { type: 'ENTER_COMBAT' }
-  | { type: 'END_TURN' }
-  | { type: 'SURRENDER' }
+  | { type: 'SUMMON'; handIndex: number; slot: number; actionId?: string }
+  | { type: 'EVOLVE'; slot: number; targetId: string; actionId?: string }
+  | { type: 'CAST_SPELL'; handIndex: number; targetSlot?: number; actionId?: string }
+  | { type: 'EQUIP_RELIC'; handIndex: number; slot: number; actionId?: string }
+  | { type: 'DISCARD_CARD'; handIndex: number; actionId?: string }
+  | { type: 'PICK_DISCARD'; optionIndex: number; actionId?: string }
+  | { type: 'SWAP_CARD'; handIndex: number; actionId?: string }
+  | { type: 'ATTACK'; slot: number; targetSlot?: number; actionId?: string }
+  | { type: 'ENTER_COMBAT'; actionId?: string }
+  | { type: 'END_TURN'; actionId?: string }
+  | { type: 'SURRENDER'; actionId?: string }
   | { type: 'PING' };
 
 export interface JoinRoomPayload {
@@ -255,6 +260,7 @@ export interface IncomingChallenge {
   fromPlayerId: string;
   fromNickname: string;
   fromLevel: number;
+  handSize?: HandSizeOption;
   expiresAtMs: number;
 }
 
@@ -276,7 +282,7 @@ export interface PresenceJoinPayload {
 
 export type ServerMessage =
   | { type: 'QUEUED'; waitedMs: number; queueSize: number }
-  | { type: 'MATCH_FOUND'; roomCode: string; seat: Seat; opponentName: string }
+  | { type: 'MATCH_FOUND'; roomCode: string; seat: Seat; opponentName: string; handSize?: HandSizeOption }
   | { type: 'WAITING_OPPONENT'; roomCode: string }
   | { type: 'PRESENCE_LIST'; players: OnlinePlayerSummary[]; totalOnline: number }
   | { type: 'CHALLENGE_RECEIVED'; challenge: IncomingChallenge }

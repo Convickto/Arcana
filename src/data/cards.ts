@@ -52,6 +52,7 @@ export interface CardDef {
   relicEffect?: RelicEffectId;
   evolutions?: string[]; // Direct evolution targets from this creature
   evolvesFrom?: string;
+  evolvesFromIds?: string[]; // Full list of valid source cards when multiple routes converge (e.g. Stage III apex)
   evolutionCondition?: 'natural' | 'elemental' | 'especial';
   evolutionConditionText?: string;
   archetypeRole?: string;
@@ -81,13 +82,10 @@ export const HERO_ART = {
 };
 
 /**
- * Conjunto inicial exato do GDD 0.1 (§21):
- * - 6 criaturas iniciais (Estágio I: 3 da família IGNIS, 3 da família NYMPHA)
- * - 12 formas evoluídas (Estágios II e III com ramificações A/B/C)
- * = 18 cartas de criaturas
- * - 6 magias
- * - 6 relíquias
- * TOTAL: 30 cartas únicas
+ * Catálogo consolidado de ARCANA — 72 cartas únicas nos 6 Acordes Elementais:
+ * - 54 criaturas (6 linhagens/acordes × 9 Ecos: 18 Bases Est. I, 30 Est. II, 6 Ápices Est. III)
+ * - 9 magias (Incisões de Vontade: Fogo 3, Água 2, Terra 1, Ar 1, Natureza 1, Arcano 1)
+ * - 9 relíquias (Âncoras de Memória: Fogo 2, Água 2, Terra 2, Ar 1, Natureza 1, Arcano 1)
  */
 export const CARD_CATALOG: CardDef[] = [
   // ===================== FAMÍLIA IGNIS — ESTÁGIO I (3) =====================
@@ -136,7 +134,6 @@ export const CARD_CATALOG: CardDef[] = [
     videoPath: '/assets/aistudio/ignis_005_e9235b09.mp4',
     videoCropTop: true,
     evolutionVideoPath: '/assets/aistudio/ignis_004para_ignis_005_e7a75df3.mp4',
-    evolutionVideoFrom: 'ignis_004',
     evolutionVideoCropTop: true,
     artVariant: 'ignis_fox'
   },
@@ -162,7 +159,6 @@ export const CARD_CATALOG: CardDef[] = [
     videoPath: '/assets/aistudio/ignis_007_b1e9dbd9.mp4',
     videoCropTop: true,
     evolutionVideoPath: '/assets/aistudio/ignis_006para_ignis_007_eed59072.mp4',
-    evolutionVideoFrom: 'ignis_006',
     evolutionVideoCropTop: true,
     artVariant: 'ignis_tortoise'
   },
@@ -219,9 +215,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_003_4c969774.jpeg',
     videoPath: '/assets/aistudio/ignis_003_5027af2b.mp4',
     videoCropTop: true,
-    evolutionVideoPath: '/assets/aistudio/ignis_002para_ignis_003_1a1d943d.mp4',
-    evolutionVideoFrom: 'ignis_002',
-    evolutionVideoCropTop: true,
+    evolutionVideoPath: '/assets/videos/ignis_001_para_ignis_003.mp4',
+    evolutionVideoFrom: 'ignis_001',
+    evolutionVideoCropTop: false,
     artVariant: 'ignis_guardian'
   },
   {
@@ -248,9 +244,9 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/ignis_004_ed786f67.jpeg',
     videoPath: '/assets/aistudio/ignis_004_fd0b9417.mp4',
     videoCropTop: true,
-    evolutionVideoPath: '/assets/aistudio/ignis_003para_ignis_004_8b8bc091.mp4',
-    evolutionVideoFrom: 'ignis_003',
-    evolutionVideoCropTop: true,
+    evolutionVideoPath: '/assets/videos/ignis_001_para_ignis_004.mp4',
+    evolutionVideoFrom: 'ignis_001',
+    evolutionVideoCropTop: false,
     artVariant: 'ignis_solar'
   },
   {
@@ -324,17 +320,22 @@ export const CARD_CATALOG: CardDef[] = [
     talentName: 'Pulso Solar',
     talentText: 'Ao atacar, causa 100% em sequência e 1 de dano extra ao Núcleo.',
     evolvesFrom: 'ignis_002',
+    evolvesFromIds: ['ignis_002', 'ignis_004'],
     evolutionCondition: 'especial',
     evolutionConditionText: 'Evoluir de Ignis Draconar ou Ignis Solarion.',
     archetypeRole: 'Transcendência ápice',
     rarity: 'mitica',
-    description: 'Forma transcendente da linhagem Ignis. Suas asas de fogo dourado marcam o clímax de uma partida agressiva.',
+    description: 'Oitava suprema do Acorde de Ignis. Seja pela fúria do Draconar ou pela luz do Solarion, o Eco abre asas douradas diante do eclipse.',
     imagePath: '/assets/aistudio/ignis_009_ff03e41c.jpeg',
     videoPath: '/assets/aistudio/ignis_009_60822f61.mp4',
     videoCropTop: true,
-    evolutionVideoPath: '/assets/aistudio/ignis_008para_ignis_009_594591f8.mp4',
-    evolutionVideoFrom: 'ignis_008',
-    evolutionVideoCropTop: true,
+    evolutionVideoPath: '/assets/videos/ignis_002_para_ignis_009.mp4',
+    evolutionVideoFrom: 'ignis_002',
+    evolutionVideoCropTop: false,
+    evolutionVideoVariants: {
+      ignis_002: { videoPath: '/assets/videos/ignis_002_para_ignis_009.mp4', cropTop: false },
+      ignis_004: { videoPath: '/assets/videos/ignis_004_para_ignis_009.mp4', cropTop: false }
+    },
     artVariant: 'ignis_sovereign'
   },
 
@@ -463,7 +464,7 @@ export const CARD_CATALOG: CardDef[] = [
     evolutionConditionText: 'Pagar 5 de Energia (Água) em campo.',
     archetypeRole: 'Guardião das marés (Rota B)',
     rarity: 'incomum',
-    description: 'Rota B de Nympha. Seu manto aquático fecha feridas a cada turno, exaurindo decks puramente explosivos.',
+    description: 'Rota B de Nympha. Ao ascender de oitava, o Eco primordial assume forma de guardiã das marés, fechando feridas a cada turno.',
     imagePath: '/assets/aistudio/nympha_003_a7bfe54a.jpeg',
     videoPath: '/assets/aistudio/nympha_003_8d50eb25.mp4',
     videoCropTop: true,
@@ -492,7 +493,7 @@ export const CARD_CATALOG: CardDef[] = [
     evolutionConditionText: 'Concede vantagem de cartas ao ascender.',
     archetypeRole: 'Espírito de água (Rota C)',
     rarity: 'rara',
-    description: 'Rota C de Nympha. Desperta memórias da nascente primordial e amplia imediatamente o leque tático da mão.',
+    description: 'Rota C de Nympha. O Eco desperta a memória espiritual da nascente primordial, tomando forma etérea para ampliar seu leque na mão.',
     imagePath: '/assets/aistudio/nympha_004_20e3ece1.jpeg',
     videoPath: '/assets/aistudio/nympha_004_194b82e2.mp4',
     videoCropTop: true,
@@ -548,7 +549,7 @@ export const CARD_CATALOG: CardDef[] = [
     evolutionConditionText: 'Pagar 5 de Energia em campo.',
     archetypeRole: 'Restaurador de controle',
     rarity: 'rara',
-    description: 'Evolução de Vigia de Orvalho. Mantém o Núcleo estável mesmo sob intenso bombardeio de Fogo.',
+    description: 'Ascensão espiritual de Vigia de Orvalho. A garça de água se condensa em um oráculo de névoa que mantém o Núcleo estável sob fogo intenso.',
     imagePath: '/assets/aistudio/nympha_008_d802efd9.jpeg',
     videoPath: '/assets/aistudio/nympha_008_27714d15.mp4',
     videoCropTop: true,
@@ -572,11 +573,12 @@ export const CARD_CATALOG: CardDef[] = [
     talentName: 'Maré Serena',
     talentText: 'Causa 100% em sequência e recupera 1 DEF no início do seu turno.',
     evolvesFrom: 'nympha_002',
+    evolvesFromIds: ['nympha_002', 'nympha_004'],
     evolutionCondition: 'especial',
     evolutionConditionText: 'Evoluir de Nympha Abissal ou Nympha Ancestral.',
     archetypeRole: 'Transcendência ápice',
     rarity: 'mitica',
-    description: 'Guardiã ancestral das marés profundas. Coroada por corais raros, rege o ritmo inteiro da arena.',
+    description: 'Oitava suprema do Acorde de Nympha. A serpente abissal ou o espírito da nascente convergem no Leviatã coroado sob o eclipse.',
     imagePath: '/assets/aistudio/nympha_009_4be80340.jpeg',
     videoPath: '/assets/aistudio/nympha_009_2d6fac2a.mp4',
     videoCropTop: true,
@@ -695,7 +697,7 @@ export const CARD_CATALOG: CardDef[] = [
   {
     id: 'terra_005',
     version: 1,
-    name: 'Golem-Bruma',
+    name: 'Golem de Quartzo',
     element: 'earth',
     category: 'creature',
     lineage: 'terra',
@@ -709,7 +711,7 @@ export const CARD_CATALOG: CardDef[] = [
     evolutions: ['terra_006'],
     archetypeRole: 'Guarda reativo',
     rarity: 'comum',
-    description: 'Estátua de ardósia coberta por cristais pontiagudos que rebatem qualquer golpe descuidado.',
+    description: 'Eco de ardósia cravado com cristais de quartzo bruto que rebatem qualquer golpe descuidado.',
     imagePath: '/assets/cards/terra_005.jpg',
     // videoPath: '/assets/aistudio/terra_005_<hash>.mp4',
     // evolutionVideoPath: '/assets/aistudio/terra_004_para_terra_005_<hash>.mp4',
@@ -720,7 +722,7 @@ export const CARD_CATALOG: CardDef[] = [
   {
     id: 'terra_006',
     version: 1,
-    name: 'Colosso de Espinhos',
+    name: 'Colosso Cristalino',
     element: 'earth',
     category: 'creature',
     lineage: 'terra',
@@ -733,10 +735,10 @@ export const CARD_CATALOG: CardDef[] = [
     talentText: 'Ao sofrer ataque frontal, causa 1 de retaliação ao atacante.',
     evolvesFrom: 'terra_005',
     evolutionCondition: 'natural',
-    evolutionConditionText: 'Evolução de Golem-Bruma.',
-    archetypeRole: 'Bastião espinhoso',
+    evolutionConditionText: 'Evolução de Golem de Quartzo.',
+    archetypeRole: 'Bastião cristalino',
     rarity: 'incomum',
-    description: 'Montanha ambulante revestida de estalagmites de quartzo e raízes petrificadas.',
+    description: 'Montanha viva entrelaçada de raízes e drusas de quartzo afiadas que punem ataques frontais.',
     imagePath: '/assets/cards/terra_006.jpg',
     // videoPath: '/assets/aistudio/terra_006_<hash>.mp4',
     // evolutionVideoPath: '/assets/aistudio/terra_005_para_terra_006_<hash>.mp4',
@@ -811,11 +813,12 @@ export const CARD_CATALOG: CardDef[] = [
     talentName: 'Espinhos de Rocha',
     talentText: 'Causa 100% em sequência e retalia 1 de dano contra ataques frontais.',
     evolvesFrom: 'terra_002',
+    evolvesFromIds: ['terra_002', 'terra_004'],
     evolutionCondition: 'especial',
     evolutionConditionText: 'Evoluir de Terracota Ariete ou Terracota Sísmica.',
     archetypeRole: 'Transcendência ápice',
     rarity: 'mitica',
-    description: 'Soberano das profundezas tectônicas. Sua couraça viva transforma o próprio tabuleiro em uma fortaleza.',
+    description: 'Oitava suprema do Acorde de Terra. Ariete e Sísmica se fundem no Titã ancestral que ancora os próprios altares do duelo.',
     imagePath: '/assets/cards/terra_009.jpg',
     // videoPath: '/assets/aistudio/terra_009_<hash>.mp4',
     // evolutionVideoPath: '/assets/aistudio/terra_008_para_terra_009_<hash>.mp4',
@@ -974,7 +977,7 @@ export const CARD_CATALOG: CardDef[] = [
     evolutionConditionText: 'Evolução de Garça de Vendaval.',
     archetypeRole: 'Executor relâmpago',
     rarity: 'rara',
-    description: 'Predador de plumagem elétrica que mergulha diretamente através de barreiras inimigas.',
+    description: 'Ascensão de Garça de Vendaval. No olho da tormenta, o Eco alado assume forma de ave de rapina elétrica que atravessa escudos.',
     imagePath: '/assets/cards/zephyr_006.jpg',
     // videoPath: '/assets/aistudio/zephyr_006_<hash>.mp4',
     // evolutionVideoPath: '/assets/aistudio/zephyr_005_para_zephyr_006_<hash>.mp4',
@@ -1026,7 +1029,7 @@ export const CARD_CATALOG: CardDef[] = [
     evolutionConditionText: 'Evolução de Coruja de Brisa.',
     archetypeRole: 'Duelista celeste',
     rarity: 'rara',
-    description: 'Guerreira alada de lança translúcida que neutraliza defensores intactos com precisão cirúrgica.',
+    description: 'Ascensão mítica de Coruja de Brisa. O Eco noturno veste a armadura da vigília e ergue uma lança translúcida contra defensores intactos.',
     imagePath: '/assets/cards/zephyr_008.jpg',
     // videoPath: '/assets/aistudio/zephyr_008_<hash>.mp4',
     // evolutionVideoPath: '/assets/aistudio/zephyr_007_para_zephyr_008_<hash>.mp4',
@@ -1049,11 +1052,12 @@ export const CARD_CATALOG: CardDef[] = [
     talentName: 'Lâmina Eólica',
     talentText: 'Causa 100% em sequência e ignora Casca Ancestral e Espinhos de Rocha.',
     evolvesFrom: 'zephyr_002',
+    evolvesFromIds: ['zephyr_002', 'zephyr_004'],
     evolutionCondition: 'especial',
     evolutionConditionText: 'Evoluir de Zephyr Tempestade ou Zephyr Celeste.',
     archetypeRole: 'Transcendência ápice',
     rarity: 'mitica',
-    description: 'Senhor das tempestades eternas. Nenhum escudo ou espinho detém seu corte em varredura total.',
+    description: 'Oitava suprema do Acorde de Zephyr. Ao tocar o zênite da tormenta, a raposa alada encarna o Arconte guerreiro de aço e raio.',
     imagePath: '/assets/cards/zephyr_009.jpg',
     // videoPath: '/assets/aistudio/zephyr_009_<hash>.mp4',
     // evolutionVideoPath: '/assets/aistudio/zephyr_008_para_zephyr_009_<hash>.mp4',
@@ -1287,11 +1291,12 @@ export const CARD_CATALOG: CardDef[] = [
     talentName: 'Seiva Viva',
     talentText: 'Causa 100% em sequência e cura 1 DEF da aliada mais ferida por turno.',
     evolvesFrom: 'sylva_002',
+    evolvesFromIds: ['sylva_002', 'sylva_004'],
     evolutionCondition: 'especial',
     evolutionConditionText: 'Evoluir de Sylva Selvagem ou Sylva Raiz-Sábia.',
     archetypeRole: 'Transcendência ápice',
     rarity: 'mitica',
-    description: 'Encarnação suprema da floresta ancestral. Revitaliza o campo inteiro enquanto varre os inimigos.',
+    description: 'Oitava suprema do Acorde de Sylva. O furor selvagem e a sabedoria da raiz convergem na Soberana que revitaliza todo o campo.',
     imagePath: '/assets/cards/sylva_009.jpg',
     // videoPath: '/assets/aistudio/sylva_009_<hash>.mp4',
     // evolutionVideoPath: '/assets/aistudio/sylva_008_para_sylva_009_<hash>.mp4',
@@ -1526,11 +1531,12 @@ export const CARD_CATALOG: CardDef[] = [
     talentName: 'Ressonância Arcana',
     talentText: 'Causa 100% em sequência e recebe +1 ATQ com 4+ cartas na mão.',
     evolvesFrom: 'astris_002',
+    evolvesFromIds: ['astris_002', 'astris_004'],
     evolutionCondition: 'especial',
     evolutionConditionText: 'Evoluir de Astris Astrólogo ou Astris Cronomante.',
     archetypeRole: 'Transcendência ápice',
     rarity: 'mitica',
-    description: 'Tecelão cósmico que reescreve geometrias de batalha em um único gesto estelar.',
+    description: 'Oitava suprema do Acorde de Astris. Constelações e ampulhetas convergem no Arquiteto que reescreve geometrias de batalha.',
     imagePath: '/assets/cards/astris_009.jpg',
     videoPath: '/assets/aistudio/astris_009_457cdb19.mp4',
     evolutionVideoPath: '/assets/aistudio/astris_008_para_astris_009_c040819f.mp4',
@@ -1539,7 +1545,7 @@ export const CARD_CATALOG: CardDef[] = [
     artVariant: 'astris_architect'
   },
 
-  // ===================== MAGIAS (6) =====================
+  // ===================== MAGIAS (9) — Incisões de Vontade =====================
   {
     id: 'spell_001',
     version: 1,
@@ -1625,8 +1631,50 @@ export const CARD_CATALOG: CardDef[] = [
     // videoPath: '/assets/aistudio/spell_006_<hash>.mp4',
     artVariant: 'spell_wisdom'
   },
+  {
+    id: 'spell_007',
+    version: 1,
+    name: 'Muralha de Sílex',
+    element: 'earth',
+    category: 'spell',
+    cost: 2,
+    spellEffect: 'tide_shield_2',
+    rarity: 'incomum',
+    description: 'Ergue um baluarte rúnico que recupera 2 de Vida do seu Núcleo e concede +1 DEF temporária a uma criatura aliada.',
+    imagePath: '/assets/cards/spell_007.jpg',
+    // videoPath: '/assets/aistudio/spell_007_<hash>.mp4',
+    artVariant: 'spell_wall'
+  },
+  {
+    id: 'spell_008',
+    version: 1,
+    name: 'Corte de Rajada',
+    element: 'air',
+    category: 'spell',
+    cost: 2,
+    spellEffect: 'direct_damage_2',
+    rarity: 'incomum',
+    description: 'Causa 2 de dano a uma criatura inimiga (ou ao Núcleo se o campo adversário estiver vazio).',
+    imagePath: '/assets/cards/spell_008.jpg',
+    // videoPath: '/assets/aistudio/spell_008_<hash>.mp4',
+    artVariant: 'spell_ember'
+  },
+  {
+    id: 'spell_009',
+    version: 1,
+    name: 'Seiva Ancestral',
+    element: 'nature',
+    category: 'spell',
+    cost: 2,
+    spellEffect: 'heal_creature_3',
+    rarity: 'incomum',
+    description: 'Restaura 3 de DEF de uma criatura aliada ferida com a seiva viva da floresta primordial.',
+    imagePath: '/assets/cards/spell_009.jpg',
+    // videoPath: '/assets/aistudio/spell_009_<hash>.mp4',
+    artVariant: 'spell_dew'
+  },
 
-  // ===================== RELÍQUIAS (6) =====================
+  // ===================== RELÍQUIAS (9) — Âncoras de Memória =====================
   {
     id: 'relic_001',
     version: 1,
@@ -1711,6 +1759,48 @@ export const CARD_CATALOG: CardDef[] = [
     imagePath: '/assets/aistudio/relic_006_a0a91f11.jpeg',
     // videoPath: '/assets/aistudio/relic_006_<hash>.mp4',
     artVariant: 'relic_lens'
+  },
+  {
+    id: 'relic_007',
+    version: 1,
+    name: 'Núcleo de Quartzo',
+    element: 'earth',
+    category: 'relic',
+    cost: 2,
+    relicEffect: 'pearl_amulet',
+    rarity: 'rara',
+    description: 'Âncora de Memória. +1 DEF e regenera 1 de Vida do seu Núcleo ao encerrar seu turno (máx. 2 relíquias por criatura).',
+    imagePath: '/assets/cards/relic_007.jpg',
+    // videoPath: '/assets/aistudio/relic_007_<hash>.mp4',
+    artVariant: 'relic_pearl'
+  },
+  {
+    id: 'relic_008',
+    version: 1,
+    name: 'Pluma de Tempestade',
+    element: 'air',
+    category: 'relic',
+    cost: 1,
+    relicEffect: 'atk_plus_1',
+    rarity: 'comum',
+    description: 'Âncora de Memória. Concede +1 ATQ permanente à criatura equipada (mantida ao evoluir).',
+    imagePath: '/assets/cards/relic_008.jpg',
+    // videoPath: '/assets/aistudio/relic_008_<hash>.mp4',
+    artVariant: 'relic_claw'
+  },
+  {
+    id: 'relic_009',
+    version: 1,
+    name: 'Coração de Musgo',
+    element: 'nature',
+    category: 'relic',
+    cost: 1,
+    relicEffect: 'def_plus_2',
+    rarity: 'comum',
+    description: 'Âncora de Memória. Concede +2 DEF máxima e cura 1 de dano atual (mantida ao evoluir).',
+    imagePath: '/assets/cards/relic_009.jpg',
+    // videoPath: '/assets/aistudio/relic_009_<hash>.mp4',
+    artVariant: 'relic_coral'
   }
 ];
 

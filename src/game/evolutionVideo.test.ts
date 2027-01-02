@@ -4,11 +4,13 @@ import { CARD_MAP, type CardDef } from '../data/cards';
 import {
   CREATURE_LINEAGES,
   getAllAnimationSequences,
+  getCanonicalEvolutionTransitions,
   getEvolutionPlaybackConfig,
   getLineageAnimationSequence,
   getLineageEvolutionVideos,
   hasCardEvolutionVideo,
   parseEvolutionEventCards,
+  resolveEvolutionFromEvent,
   resolveEvolutionVideo
 } from './evolutionVideo';
 
@@ -32,6 +34,11 @@ test('resolveEvolutionVideo detects exact transition pairs and branching fallbac
   assert.equal(ignisExact.fromCard?.id, 'ignis_001');
   assert.equal(ignisExact.toCard.id, 'ignis_002');
   assert.equal(ignisExact.videoCropTop, false);
+
+  const ignisBastion = resolveEvolutionVideo('ignis_001', 'ignis_003', CARD_MAP);
+  assert.ok(ignisBastion);
+  assert.equal(ignisBastion.exactMatch, true);
+  assert.equal(ignisBastion.fromCard?.id, 'ignis_001');
 
   assert.equal(resolveEvolutionVideo('terra_001', 'terra_002', CARD_MAP), null);
 });
@@ -82,18 +89,19 @@ test('getLineageEvolutionVideos returns all 8 Astris transitions in order', () =
   );
 
   const ignisList = getLineageEvolutionVideos('ignis', CARD_MAP);
-  assert.equal(ignisList.length, 8);
+  assert.equal(ignisList.length, 9);
   assert.deepEqual(
-    ignisList.map((item) => `${item.fromCard?.id}->${item.toCard.id}`),
+    ignisList.map((item) => `${item.fromCard?.id ?? 'base'}->${item.toCard.id}`),
     [
       'ignis_001->ignis_002',
-      'ignis_002->ignis_003',
-      'ignis_003->ignis_004',
-      'ignis_004->ignis_005',
+      'ignis_001->ignis_003',
+      'ignis_001->ignis_004',
+      'base->ignis_005',
       'ignis_005->ignis_006',
-      'ignis_006->ignis_007',
+      'base->ignis_007',
       'ignis_007->ignis_008',
-      'ignis_008->ignis_009'
+      'ignis_002->ignis_009',
+      'ignis_004->ignis_009'
     ]
   );
 });
@@ -112,7 +120,18 @@ test('getAllAnimationSequences prepares ordered 9-attack + 8-evolution slots for
     );
     assert.deepEqual(
       seq.evolutions.map((s) => s.sequenceKey),
-      Array.from({ length: 8 }, (_, i) => `${lineage}_00${i + 1}_para_${lineage}_00${i + 2}`)
+      lineage === 'ignis'
+        ? [
+            'ignis_001_para_ignis_002',
+            'ignis_001_para_ignis_003',
+            'ignis_001_para_ignis_004',
+            'ignis_004_para_ignis_005',
+            'ignis_005_para_ignis_006',
+            'ignis_006_para_ignis_007',
+            'ignis_007_para_ignis_008',
+            'ignis_002_para_ignis_009'
+          ]
+        : Array.from({ length: 8 }, (_, i) => `${lineage}_00${i + 1}_para_${lineage}_00${i + 2}`)
     );
   }
 
@@ -121,9 +140,9 @@ test('getAllAnimationSequences prepares ordered 9-attack + 8-evolution slots for
   assert.equal(all.lineages.ignis.attacks.filter((s) => s.ready).length, 9);
   assert.equal(all.lineages.ignis.evolutions.filter((s) => s.ready).length, 8);
   assert.equal(all.lineages.nympha.attacks.filter((s) => s.ready).length, 9);
-  assert.equal(all.spells.length, 6);
+  assert.equal(all.spells.length, 9);
   assert.equal(all.spells.filter((s) => s.ready).length, 1);
-  assert.equal(all.relics.length, 6);
+  assert.equal(all.relics.length, 9);
   assert.equal(all.relics.filter((s) => s.ready).length, 1);
 });
 
@@ -144,6 +163,14 @@ test('parseEvolutionEventCards accurately parses online evolution log strings', 
   assert.equal(apex.fromCard?.id, 'astris_004');
   assert.equal(apex.toCard.id, 'astris_009');
 
+  const structured = resolveEvolutionFromEvent(
+    { kind: 'evolve', text: 'Custom text without card names', cardId: 'ignis_003', fromCardId: 'ignis_001' },
+    CARD_MAP
+  );
+  assert.ok(structured);
+  assert.equal(structured.fromCard?.id, 'ignis_001');
+  assert.equal(structured.toCard.id, 'ignis_003');
+
   assert.equal(parseEvolutionEventCards('Ignis atacou Nympha.', CARD_MAP), null);
 });
 
@@ -152,4 +179,32 @@ test('getEvolutionPlaybackConfig scales smoothly for normal, rapido, and instant
   assert.ok(getEvolutionPlaybackConfig('normal').maxVideoMs >= 4500);
   assert.ok(getEvolutionPlaybackConfig('rapido').playbackRate > getEvolutionPlaybackConfig('normal').playbackRate);
   assert.equal(getEvolutionPlaybackConfig('instantaneo').maxVideoMs, 0);
+});
+
+test('getCanonicalEvolutionTransitions reports the 7 real branching evolutions per lineage', () => {
+  for (const lineage of CREATURE_LINEAGES) {
+    const slots = getCanonicalEvolutionTransitions(lineage, CARD_MAP);
+    assert.equal(slots.length, 7, `${lineage} should expose exactly 7 real gameplay evolution paths`);
+    assert.deepEqual(
+      slots.map((s) => s.sequenceKey),
+      [
+        `${lineage}_001_para_${lineage}_002`,
+        `${lineage}_001_para_${lineage}_003`,
+        `${lineage}_001_para_${lineage}_004`,
+        `${lineage}_002_para_${lineage}_009`,
+        `${lineage}_004_para_${lineage}_009`,
+        `${lineage}_005_para_${lineage}_006`,
+        `${lineage}_007_para_${lineage}_008`
+      ]
+    );
+  }
+  const terraSlots = getCanonicalEvolutionTransitions('terra', CARD_MAP);
+  assert.ok(terraSlots.every((s) => s.status === 'missing'));
+  const ignisSlots = getCanonicalEvolutionTransitions('ignis', CARD_MAP);
+  assert.ok(
+    ignisSlots.every((s) => s.status === 'exact'),
+    'All 7 canonical Ignis branching evolution routes now have exact MP4s'
+  );
+  assert.equal(resolveEvolutionVideo('ignis_004', 'ignis_009', CARD_MAP)?.exactMatch, true);
+  assert.equal(resolveEvolutionVideo('ignis_004', 'ignis_009', CARD_MAP)?.videoPath, '/assets/videos/ignis_004_para_ignis_009.mp4');
 });

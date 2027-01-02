@@ -6,7 +6,6 @@ import {
   Heart,
   Layers,
   Lock,
-  Music,
   Pause,
   RefreshCw,
   ScrollText,
@@ -88,11 +87,12 @@ import type { MatchSummaryInput } from '../game/cloudSyncModel';
 import { collectMatchVideoPaths, preloadVideoUrls } from '../game/videoPreload';
 import {
   getEvolutionPlaybackConfig,
-  parseEvolutionEventCards,
+  resolveEvolutionFromEvent,
   resolveEvolutionVideo,
   type EvolutionVideoSpec
 } from '../game/evolutionVideo';
 import { ArenaInfoModal, type ArenaInfoTab } from './ArenaInfoModal';
+import { BgmVolumeControl } from './BgmVolumeControl';
 import { CardBack } from './CardBack';
 import { CardSpotlight } from './CardSpotlight';
 import { CardView } from './CardView';
@@ -448,6 +448,7 @@ interface SpotlightTarget {
   creature?: FilteredBoardCreature;
   opposingCreature?: FilteredBoardCreature | null;
   opposingBoard?: (FilteredBoardCreature | null)[];
+  attackerHandCount?: number;
 }
 
 const PHASE_LABELS: Array<{ id: GameState['phase']; label: string }> = [
@@ -484,9 +485,15 @@ export function ArenaView({
   const [selectedHandIdx, setSelectedHandIdx] = useState<number | null>(null);
   const [evolveSlot, setEvolveSlot] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
+  const [confirmSurrenderOpen, setConfirmSurrenderOpen] = useState(false);
   const [muted, setMuted] = useState(arcanaAudio.muted);
-  const [bgmMuted, setBgmMuted] = useState(arcanaAudio.bgmMuted);
   const [showLog, setShowLog] = useState(false);
+
+  useEffect(() => {
+    return arcanaAudio.subscribe(() => {
+      setMuted(arcanaAudio.muted);
+    });
+  }, []);
   const [infoTab, setInfoTab] = useState<ArenaInfoTab | null>(null);
   const [feedback, setFeedback] = useState<string>(
     initialNotice ??
@@ -954,6 +961,7 @@ export function ArenaView({
             : prevAttacker;
       const atkCard =
         (resolvedAttacker && !resolvedAttacker.isHidden ? CARD_MAP[resolvedAttacker.cardId] : undefined) ??
+        (primaryEv.cardId ? CARD_MAP[primaryEv.cardId] : undefined) ??
         findCardFromEventText(primaryEv.text);
       const allEvs = [primaryEv, ...chainEvs];
       const sourceEl = typeof slot === 'number' ? slotRefs.current[`${attackerSide}-${slot}`] : null;
@@ -978,7 +986,7 @@ export function ArenaView({
           const prevTargetCreature = typeof ev.targetSlot === 'number' ? prevTargetBoard[ev.targetSlot] : null;
           const latestTargetCreature = typeof ev.targetSlot === 'number' ? latestTargetBoard[ev.targetSlot] : null;
           const isKilled = typeof ev.targetSlot === 'number' && prevTargetCreature !== null && latestTargetCreature === null;
-          const hasCasca = ev.text.includes('Casca');
+          const hasCasca = Boolean(ev.mitigated ?? ev.text.includes('Casca'));
           const amt = ev.amount ?? 1;
           const color = getDamageColor(ts, hasCasca && amt === 0);
           if (ev.targetSlot === 'core') {
@@ -1090,7 +1098,7 @@ export function ArenaView({
           firedEvs.add(i);
           const isChain = i > 0;
           const amt = ev.amount ?? 1;
-          const hasCasca = ev.text.includes('Casca');
+          const hasCasca = Boolean(ev.mitigated ?? ev.text.includes('Casca'));
           const isShieldBlock = hasCasca && amt === 0;
           const wasTargetHidden = Boolean(prevTargetSnap?.isHidden);
           const isKilled = typeof ev.targetSlot === 'number' && prevTargetSnap !== null && latestTargetSnap === null;
@@ -1107,7 +1115,7 @@ export function ArenaView({
               'core',
               `-${amt} Vida`,
               tone,
-              ev.text.includes('Pulso Solar') ? 'Pulso Solar' : isChain ? 'Sequência' : 'Ataque direto'
+              ev.effectTag === 'solar_surge' ? 'Pulso Solar' : isChain ? 'Sequência' : 'Ataque direto'
             );
             setPendingCoreDelta((prev) => ({ ...prev, [tsSnap]: prev[tsSnap] + amt }));
           } else if (typeof ev.targetSlot === 'number') {
@@ -1193,7 +1201,7 @@ export function ArenaView({
         const tsSnap: Side = ev.targetSide === 'me' ? 'player' : 'ai';
         const isChain = i > 0;
         const amt = ev.amount ?? 1;
-        const hasCasca = ev.text.includes('Casca');
+        const hasCasca = Boolean(ev.mitigated ?? ev.text.includes('Casca'));
         const isShieldBlock = hasCasca && amt === 0;
         const prevBoard = tsSnap === 'player' ? view.me.board : view.opponent.board;
         const latestBoard = tsSnap === 'player' ? latestView.me.board : latestView.opponent.board;
@@ -1490,8 +1498,10 @@ export function ArenaView({
       } else if (ev.kind === 'damage' && ev.targetSlot !== undefined) {
         const amt = ev.amount ?? 1;
         const lowerText = ev.text.toLowerCase();
-        const isChain = lowerText.includes('sequência') || lowerText.includes('cadeia');
-        const hasCasca = ev.text.includes('Casca');
+        const isChain =
+          ev.effectTag === 'chain' ||
+          (ev.effectTag === undefined && (lowerText.includes('sequência') || lowerText.includes('cadeia')));
+        const hasCasca = Boolean(ev.mitigated ?? ev.text.includes('Casca'));
         const isShieldBlock = hasCasca && amt === 0;
         const color = getDamageColor(visualTargetSide, isShieldBlock);
         const detail = isChain ? (hasCasca ? 'Sequência · Casca -1' : 'Sequência') : undefined;
@@ -1572,9 +1582,12 @@ export function ArenaView({
         }
         if (
           peek.kind === 'damage' &&
-          (peek.text.toLowerCase().includes('sequência') ||
-            peek.text.toLowerCase().includes('cadeia') ||
-            peek.text.toLowerCase().includes('pulso solar'))
+          (peek.effectTag === 'chain' ||
+            peek.effectTag === 'solar_surge' ||
+            (peek.effectTag === undefined &&
+              (peek.text.toLowerCase().includes('sequência') ||
+                peek.text.toLowerCase().includes('cadeia') ||
+                peek.text.toLowerCase().includes('pulso solar'))))
         ) {
           const nextItem = onlineQueueRef.current.shift()!;
           chainEvs.push(nextItem.event);
@@ -1614,7 +1627,7 @@ export function ArenaView({
     }
 
     if (ev.kind === 'evolve') {
-      const parsed = parseEvolutionEventCards(ev.text, CARD_MAP);
+      const parsed = resolveEvolutionFromEvent(ev, CARD_MAP);
       const evoSpec = parsed ? resolveEvolutionVideo(parsed.fromCard?.id, parsed.toCard.id, CARD_MAP) : null;
       if (evoSpec) {
         const evoVisualSide: Side = ev.side === 'me' ? 'player' : 'ai';
@@ -2662,6 +2675,11 @@ export function ArenaView({
     if (!paused && !autoResolving && view.status === 'playing' && view.myTurn && selectedHandIdx !== null) {
       const card = CARD_MAP[view.me.hand[selectedHandIdx]];
       if (card?.category === 'spell' && card.spellEffect === 'direct_damage_2') {
+        if (!view.opponent.board[slot] && view.opponent.board.some((c) => c !== null)) {
+          arcanaAudio.playError();
+          setFeedback('Há criaturas inimigas em campo — escolha uma criatura para atingir com Lança de Brasa.');
+          return;
+        }
         if (isOnline && onlineClient) {
           onlineClient.send({ type: 'CAST_SPELL', handIndex: selectedHandIdx, targetSlot: slot });
           setSelectedHandIdx(null);
@@ -2840,6 +2858,7 @@ export function ArenaView({
   const handleSurrender = () => {
     if (isOnline && onlineClient) {
       onlineClient.send({ type: 'SURRENDER' });
+      setConfirmSurrenderOpen(false);
       setPaused(false);
     }
   };
@@ -2967,17 +2986,44 @@ export function ArenaView({
               />
             </div>
           </button>
-          <span className="md:hidden text-[10px] font-mono tabular-nums text-[#BEB39D] whitespace-nowrap">
-            M{ai.handCount} · G{ai.deckCount}
+          <span className="md:hidden inline-flex items-center gap-1 text-[10px] font-mono tabular-nums text-[#BEB39D] whitespace-nowrap">
+            {isOnline && (
+              <span
+                data-testid="mobile-opponent-connection"
+                className={`inline-flex items-center gap-1 rounded px-1 py-0.5 ${
+                  view.opponentConnected
+                    ? 'text-[#7FE0A1]'
+                    : 'border border-[#F28D85]/45 bg-[#2C1414]/85 text-[#FFB0A9]'
+                }`}
+                title={view.opponentConnected ? 'Oponente conectado' : 'Oponente desconectado'}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    view.opponentConnected ? 'bg-[#7FE0A1]' : 'bg-[#F28D85] animate-pulse'
+                  }`}
+                />
+                {!view.opponentConnected && <span>Off</span>}
+              </span>
+            )}
+            <span>M{ai.handCount} · G{ai.deckCount}</span>
           </span>
           <div className="hidden md:block truncate">
             <div className="flex items-center gap-1.5 font-display text-xs font-bold tracking-[0.12em] text-[#F5EBD6]">
               <span>{opponentLabel}</span>
               {isOnline && (
                 <span
-                  className={`h-2 w-2 rounded-full ${view.opponentConnected ? 'bg-[#7FE0A1]' : 'bg-[#F28D85]'}`}
+                  className={`inline-flex items-center gap-1 text-[10px] font-mono ${
+                    view.opponentConnected ? 'text-[#7FE0A1]' : 'text-[#FFB0A9]'
+                  }`}
                   title={view.opponentConnected ? 'Conectado' : 'Desconectado'}
-                />
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      view.opponentConnected ? 'bg-[#7FE0A1]' : 'bg-[#F28D85] animate-pulse'
+                    }`}
+                  />
+                  {!view.opponentConnected && <span>Desconectado</span>}
+                </span>
               )}
             </div>
             <div className="mt-0.5 text-[10.5px] text-[#B0A492] tabular-nums">
@@ -3097,20 +3143,7 @@ export function ArenaView({
               </span>
             )}
           </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={() => {
-              arcanaAudio.bgmMuted = !arcanaAudio.bgmMuted;
-              setBgmMuted(arcanaAudio.bgmMuted);
-            }}
-            aria-label={bgmMuted ? 'Ativar música de fundo' : 'Pausar música de fundo'}
-            className={`arcana-iron-btn flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border transition-colors hover:border-[#E7BE70] ${
-              bgmMuted ? 'border-white/10 text-[#6F706D]' : 'border-[#D8A756]/55 text-[#F4D38B]'
-            }`}
-          >
-            <Music className="h-4 w-4" />
-          </button>
+          <BgmVolumeControl variant="popover" size="arena" testIdPrefix="arena-bgm" />
           <button
             type="button"
             tabIndex={-1}
@@ -3862,10 +3895,16 @@ export function ArenaView({
                 </div>
               </div>
             )}
+            <div className="mt-4">
+              <BgmVolumeControl variant="inline" testIdPrefix="arena-pause-bgm" />
+            </div>
             <div className="mt-5 flex flex-col gap-2.5">
               <button
                 type="button"
-                onClick={() => setPaused(false)}
+                onClick={() => {
+                  setConfirmSurrenderOpen(false);
+                  setPaused(false);
+                }}
                 className="w-full rounded-md bg-[#D4A359] py-2.5 text-sm font-semibold text-[#0B0E14] hover:bg-[#E4B870]"
               >
                 Retomar Partida
@@ -3873,6 +3912,7 @@ export function ArenaView({
               <button
                 type="button"
                 onClick={() => {
+                  setConfirmSurrenderOpen(false);
                   setPaused(false);
                   setInfoTab('deck');
                 }}
@@ -3883,7 +3923,7 @@ export function ArenaView({
               {isOnline ? (
                 <button
                   type="button"
-                  onClick={handleSurrender}
+                  onClick={() => setConfirmSurrenderOpen(true)}
                   className="w-full rounded-md border border-[#F28D85]/45 bg-[#2C1414]/70 py-2.5 text-sm font-medium text-[#F7B1AA] hover:border-[#F28D85]"
                 >
                   Render-se (Desistir)
@@ -3899,10 +3939,48 @@ export function ArenaView({
               )}
               <button
                 type="button"
-                onClick={onExitToTitle}
+                onClick={() => {
+                  setConfirmSurrenderOpen(false);
+                  onExitToTitle();
+                }}
                 className="w-full rounded-md py-2.5 text-sm font-medium text-[#B8B0A0] hover:text-white"
               >
                 Voltar ao Portal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SURRENDER CONFIRMATION MODAL */}
+      {isOnline && confirmSurrenderOpen && view.status === 'playing' && (
+        <div className="fixed inset-0 z-[56] flex items-center justify-center bg-black/80 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirmar rendição"
+            className="arcana-obsidian-modal w-full max-w-xs rounded-xl border border-[#F28D85]/55 p-6 text-center shadow-2xl"
+          >
+            <h3 className="font-display text-lg font-bold text-[#F6F0E4]">
+              Confirmar Rendição?
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-[#BEB7AA]">
+              Você perderá esta partida imediatamente e o oponente receberá a vitória.
+            </p>
+            <div className="mt-5 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleSurrender}
+                className="min-h-[42px] w-full rounded-md border border-[#F28D85]/60 bg-[#7A2321] py-2 text-xs font-semibold text-[#FFF4F2] hover:bg-[#942C29]"
+              >
+                Confirmar Rendição
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmSurrenderOpen(false)}
+                className="min-h-[42px] w-full rounded-md border border-white/15 bg-[#161C28] py-2 text-xs font-medium text-[#D8D1C3] hover:border-white/35"
+              >
+                Cancelar
               </button>
             </div>
           </div>
@@ -3917,17 +3995,21 @@ export function ArenaView({
               {view.status === 'victory' ? 'Vitória' : 'Derrota'}
             </h2>
             <p className="mt-2 text-sm text-[#BEB7AA]">
-              {view.endReason === 'surrender'
+              {view.endReason === 'disconnect_timeout'
                 ? view.status === 'victory'
-                  ? 'Seu oponente se rendeu.'
-                  : 'Você se rendeu desta partida.'
-                : view.endReason === 'deck_empty'
+                  ? 'Seu oponente desconectou por mais de 45s. Vitória por tempo de reconexão.'
+                  : 'Sua conexão ficou ausente por mais de 45s e a partida foi encerrada.'
+                : view.endReason === 'surrender'
                   ? view.status === 'victory'
-                    ? 'Seu oponente ficou sem cartas para continuar o duelo.'
-                    : 'Você ficou sem cartas no baralho, na mão e na mesa e perdeu o duelo.'
-                  : view.status === 'victory'
-                    ? 'O Núcleo adversário colapsou sob sua estratégia.'
-                    : 'Seu Núcleo chegou a zero. Ajuste seu deck ou linha evolutiva.'}
+                    ? 'Seu oponente se rendeu.'
+                    : 'Você se rendeu desta partida.'
+                  : view.endReason === 'deck_empty'
+                    ? view.status === 'victory'
+                      ? 'Seu oponente ficou sem cartas para continuar o duelo.'
+                      : 'Você ficou sem cartas no baralho, na mão e na mesa e perdeu o duelo.'
+                    : view.status === 'victory'
+                      ? 'O Núcleo adversário colapsou sob sua estratégia.'
+                      : 'Seu Núcleo chegou a zero. Ajuste seu deck ou linha evolutiva.'}
             </p>
             <div className="mt-6 grid grid-cols-3 gap-3 border-y border-white/10 py-4 font-mono tabular-nums">
               <div>
@@ -4082,6 +4164,12 @@ export function ArenaView({
           spotlight.side !== undefined
             ? (spotlight.side === 'player' ? view.opponent.board : view.me.board)
             : spotlight.opposingBoard;
+        const liveAttackerHandCount =
+          spotlight.side === 'player'
+            ? view.me.hand.length
+            : spotlight.side === 'ai'
+              ? view.opponent.handCount
+              : spotlight.attackerHandCount;
 
         return (
           <CardSpotlight
@@ -4093,6 +4181,7 @@ export function ArenaView({
             creature={resolvedCreature}
             opposingCreature={liveOpposing}
             opposingBoard={liveOpposingBoard}
+            attackerHandCount={liveAttackerHandCount}
             onClose={() => setSpotlight(null)}
           />
         );

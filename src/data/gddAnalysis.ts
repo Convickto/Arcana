@@ -48,7 +48,7 @@ export const GDD_CRITIQUES: CritiqueItem[] = [
     id: 'crit_02',
     section: '§4.7 — Matriz Elemental de 6 Elementos',
     severity: 'alta',
-    title: 'Multiplicadores percentuais quebram a matemática de Núcleo 20 HP',
+    title: 'Multiplicadores percentuais quebram a matemática de Núcleo 30 HP',
     problem:
       'Usar multiplicadores clássicos (1.5x ou 2x) com criaturas de 2–6 ATQ e 3–8 DEF gera arredondamentos estranhos ou eliminações instantâneas injustas. Além disso, um ciclo circular simples torna a escolha de deck previsível.',
     risk:
@@ -128,7 +128,7 @@ export const GDD_CRITIQUES: CritiqueItem[] = [
     problem:
       'Em campos muito pequenos (2 slots), quem limpa o tabuleiro primeiro ganha tempo de mais. Em campos maiores (4–5 slots), partidas mobile perdem legibilidade e a evolução perde destaque individual.',
     risk:
-      'Com 3 posições, um atacante direto sem bloqueador causa dano total ao Núcleo (20 HP). Se dois slots ficam abertos no turno 4, a partida pode acabar rápido demais.',
+      'Com 3 posições, um atacante direto sem bloqueador causa dano total ao Núcleo (30 HP). Se dois slots ficam abertos no turno 4, a partida pode acabar rápido demais.',
     alternatives: [
       'A. 2 posições (ultra-rápido, baixa decisão posicional).',
       'B. 3 posições (foco no trio de criaturas evoluindo, excelente leitura em desktop e mobile).',
@@ -202,7 +202,7 @@ export const EVOLUTION_FAQ: EvolutionFaqItem[] = [
   },
   {
     question: '5. O que acontece com relíquias / equipamentos?',
-    rule: 'Todas as relíquias permanecem equipadas e acumulam seus bônus.',
+    rule: 'Até 2 relíquias por criatura; todas permanecem equipadas e acumulam seus bônus ao evoluir.',
     example: 'Ignis com Garra de Obsidiana (+1 ATQ) ao evoluir para Draconar (4/4) torna-se 5/4.'
   },
   {

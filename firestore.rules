@@ -79,7 +79,7 @@ service cloud.firestore {
         && data.xp >= 0
         && data.xp <= 10000000
         && data.discoveredIds is list
-        && data.discoveredIds.size() <= 30
+        && data.discoveredIds.size() <= 128
         && (data.discoveredIds.size() == 0 || data.discoveredIds[0] is string)
         && data.matchesPlayed is int
         && data.matchesPlayed >= 0

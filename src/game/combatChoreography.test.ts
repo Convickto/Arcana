@@ -301,4 +301,24 @@ test('matchEnemyEffectCard matches enemy spells and relics without false positiv
     CARD_CATALOG
   );
   assert.equal(discardedSpell, null);
+
+  // Structured IDs take precedence without needing PT-BR text substrings
+  const structuredSpell = matchEnemyEffectCard(
+    { kind: 'spell', text: 'Generic spell cast text', cardId: 'spell_001' },
+    CARD_CATALOG
+  );
+  assert.equal(structuredSpell?.id, 'spell_001');
+
+  const structuredRelic = matchEnemyEffectCard(
+    { kind: 'relic', text: 'Generic relic equip text', relicId: 'relic_005', cardId: 'ignis_001' },
+    CARD_CATALOG
+  );
+  assert.equal(structuredRelic?.id, 'relic_005');
+
+  // Passive pearl_amulet heal with relicId must still return null
+  const structuredPassiveHeal = matchEnemyEffectCard(
+    { kind: 'heal', text: 'End turn heal', relicId: 'relic_005', cardId: 'ignis_001' },
+    CARD_CATALOG
+  );
+  assert.equal(structuredPassiveHeal, null);
 });

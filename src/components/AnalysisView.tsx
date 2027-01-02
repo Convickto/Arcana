@@ -272,28 +272,28 @@ export function AnalysisView() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-          <div className="rounded-lg border border-white/10 bg-[#111622] p-5 space-y-2">
-            <h3 className="font-display text-base font-semibold text-[#F4D38B]">Lore, Mundo & Motivação</h3>
+          <div className="rounded-lg border border-[#7FE0A1]/25 bg-[#111622] p-5 space-y-2">
+            <h3 className="font-display text-base font-semibold text-[#7FE0A1]">Lore Consolidada · Matriz Partida</h3>
             <p className="text-[13px] leading-relaxed text-[#CFC8BB]">
-              Hoje há apenas fragmentos (descrições curtas, título &ldquo;Desperto&rdquo; e slogan). Falta definir o que é o Núcleo na história, por que os monstros evoluem e qual é o conflito principal.
+              Cânone aprovado (<em>Os Acordes da Matriz Partida</em>): o <strong>Núcleo (30 Elos)</strong> é um fragmento da Matriz Una; criaturas são <strong>Ecos</strong> dos 6 Acordes que ascendem de oitava ao evoluir; e a derrota por esgotamento total representa o <strong>Silêncio Cinzento</strong>.
             </p>
           </div>
-          <div className="rounded-lg border border-white/10 bg-[#111622] p-5 space-y-2">
-            <h3 className="font-display text-base font-semibold text-[#F4D38B]">Os Outros 4 Elementos</h3>
+          <div className="rounded-lg border border-[#7FE0A1]/25 bg-[#111622] p-5 space-y-2">
+            <h3 className="font-display text-base font-semibold text-[#7FE0A1]">Todos os 6 Elementos Ativos (72 Cartas)</h3>
             <p className="text-[13px] leading-relaxed text-[#CFC8BB]">
-              A matriz 6×6 está pronta, mas o conjunto inicial tem criaturas apenas de Fogo e Água (com 1 relíquia de Terra e 2 cartas Arcanas). Ar e Natureza aguardam definição de cartas e arte.
+              A matriz 6×6 equilibrada (saldo 0 em todos os elementos) sustenta <strong>54 criaturas</strong>, <strong>9 magias</strong> e <strong>9 relíquias</strong> — agora com suporte dedicado também para Terra, Ar e Natureza.
             </p>
           </div>
           <div className="rounded-lg border border-white/10 bg-[#111622] p-5 space-y-2">
             <h3 className="font-display text-base font-semibold text-[#F4D38B]">Regras Avançadas & Competitivo</h3>
             <p className="text-[13px] leading-relaxed text-[#CFC8BB]">
-              Falta decidir sobre mulligan manual, limite de relíquias por criatura, evoluções que trocam de elemento, reações fora do turno e sistema de ranking/temporadas no 1v1 online.
+              <strong>Limite de 2 relíquias por criatura</strong> já está ativo no motor e no online 1v1. Próximas etapas planejadas: mulligan parcial no Turno 1, selos reativos automáticos e ranqueada em ciclos de 30 dias.
             </p>
           </div>
           <div className="rounded-lg border border-white/10 bg-[#111622] p-5 space-y-2">
-            <h3 className="font-display text-base font-semibold text-[#F4D38B]">Coleção, Economia & Vídeos</h3>
+            <h3 className="font-display text-base font-semibold text-[#F4D38B]">Vídeos, Áudio & Economia</h3>
             <p className="text-[13px] leading-relaxed text-[#CFC8BB]">
-              Atualmente 4 cartas possuem vídeo de ação (com velocidade configurável e toque para pular). Falta definir o critério de desbloqueio de cartas e se o catálogo inteiro ganhará vídeo.
+              Catálogo atual conta com <strong>29 vídeos de ação</strong> e <strong>16 de evolução</strong> ativos (com mapeamento preparado para as 7 transições ramificadas reais por linhagem). Os vídeos faltantes e revisões estão em produção.
             </p>
           </div>
         </div>

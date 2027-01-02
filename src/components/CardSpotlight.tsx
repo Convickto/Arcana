@@ -18,6 +18,7 @@ interface CardSpotlightProps {
   creature?: FilteredBoardCreature;
   opposingCreature?: FilteredBoardCreature | null;
   opposingBoard?: (FilteredBoardCreature | null)[];
+  attackerHandCount?: number;
 }
 
 const BADGE_CLASS = {
@@ -43,13 +44,16 @@ export function CardSpotlight({
   maxDef,
   creature,
   opposingCreature,
-  opposingBoard
+  opposingBoard,
+  attackerHandCount = 0
 }: CardSpotlightProps) {
   const [tilt, setTilt] = useState({ rx: 0, ry: 0, sheenX: 50, sheenY: 50 });
   const el = ELEMENTS[card.element];
 
   const status = creature ? describeCreatureStatuses(creature, opposingCreature) : null;
-  const preview = creature ? getAttackPreview(creature, opposingCreature ?? null, opposingBoard) : null;
+  const preview = creature
+    ? getAttackPreview(creature, opposingCreature ?? null, opposingBoard, attackerHandCount)
+    : null;
 
   useEffect(() => {
     arcanaAudio.playZoomOpen();

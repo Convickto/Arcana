@@ -4,6 +4,7 @@ import { CARD_CATALOG, HERO_ART } from '../data/cards';
 import { VALID_HAND_SIZES, type HandSizeOption } from '../shared/protocol';
 import { APP_VERSION } from '../shared/version';
 import { resolveAssetUrl } from '../utils/assets';
+import { BgmVolumeControl } from './BgmVolumeControl';
 
 export type AppScreen = 'title' | 'arena' | 'analysis' | 'simulator' | 'encyclopedia' | 'deckbuilder';
 
@@ -34,6 +35,14 @@ export function TitleScreen({
 }: TitleScreenProps) {
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.closest('button, input, select, textarea, a, [role="dialog"]') || target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         onStartLocal();
@@ -61,24 +70,27 @@ export function TitleScreen({
 
       {/* Main Content — anchored toward bottom thumb zone on mobile, left calm third on desktop */}
       <div className="relative z-10 flex min-h-[100dvh] flex-col justify-between px-6 pt-safe pb-safe py-8 sm:px-14 lg:px-20">
-        <div className="flex items-center justify-between gap-4 text-xs text-[#BEB7AA] sm:justify-end">
-          <span className="sm:hidden tabular-nums">Descobertas: {discoveredCount}/{CARD_CATALOG.length}</span>
-          <div className="flex items-center gap-3 tabular-nums">
+        <div className="flex items-center justify-between gap-2 sm:gap-3 text-xs text-[#BEB7AA] sm:justify-end tabular-nums">
+          <div className="flex items-center gap-2.5 sm:gap-3 whitespace-nowrap">
             <span className="font-mono text-[#F4D38B] font-semibold">Nv. {playerLevel}</span>
             <span>Vitórias: {matchesWon}</span>
+          </div>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <BgmVolumeControl variant="popover" size="title" testIdPrefix="title-bgm" />
             <button
               type="button"
               data-testid="btn-open-history"
               onClick={onOpenHistory}
               aria-label={isCloudSignedIn ? 'Conta sincronizada e histórico de partidas' : 'Entrar com Google e ver histórico'}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#0C1018]/80 px-2.5 text-[11px] font-medium text-[#E6DFD2] transition-colors hover:border-[#D4A359]/70 hover:text-[#F4D38B]"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#0C1018]/80 px-2.5 text-[11px] font-medium text-[#E6DFD2] transition-colors hover:border-[#D4A359]/70 hover:text-[#F4D38B] whitespace-nowrap"
             >
               {isCloudSignedIn ? (
                 <Cloud className="h-3.5 w-3.5 text-[#7FE0A1]" />
               ) : (
                 <History className="h-3.5 w-3.5 text-[#D4A359]" />
               )}
-              <span>{isCloudSignedIn ? 'Nuvem' : 'Conta / Histórico'}</span>
+              <span className="sm:hidden">{isCloudSignedIn ? 'Nuvem' : 'Conta'}</span>
+              <span className="hidden sm:inline">{isCloudSignedIn ? 'Nuvem' : 'Conta / Histórico'}</span>
             </button>
           </div>
         </div>
@@ -127,7 +139,7 @@ export function TitleScreen({
           </svg>
 
           <p className="mt-4 max-w-md text-[14px] sm:text-[15px] leading-relaxed text-[#D4CEC2]">
-            TCG estratégico 1v1 com duelos online ou contra o computador escalado ao seu nível, análise do GDD 0.1 e simulador.
+            Sintonia de 6 Acordes Elementais em duelos 1v1 sob o eclipse. Evolua seus Ecos, proteja seu Núcleo e vença o Silêncio.
           </p>
 
           {/* Thumb-zone forged brass primary CTAs (>= 48px height on mobile) */}

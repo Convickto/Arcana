@@ -35,7 +35,7 @@ test('sanitizeProfileForCloud clamps bounds, fixes matchesWon <= matchesPlayed, 
     xp: -50,
     matchesPlayed: 3,
     matchesWon: 9,
-    discoveredIds: Array.from({ length: 40 }, (_, i) => `card_${i}`),
+    discoveredIds: Array.from({ length: 140 }, (_, i) => `card_${i}`),
     activeDeck: ['ignis_001'] // too short -> falls back to default 30-card deck
   });
 
@@ -45,7 +45,8 @@ test('sanitizeProfileForCloud clamps bounds, fixes matchesWon <= matchesPlayed, 
   assert.equal(clean.xp, 0);
   assert.equal(clean.matchesPlayed, 3);
   assert.equal(clean.matchesWon, 3);
-  assert.equal(clean.discoveredIds.length, 30);
+  assert.equal(clean.discoveredIds.length, 128);
+  assert.equal(sanitizeDiscoveredIds(Array.from({ length: 66 }, (_, i) => `cat_${i}`)).length, 66);
   assert.equal(clean.activeDeck.length, 30);
   assert.equal(sanitizeNickname('   '), 'Desperto');
   assert.deepEqual(sanitizeDiscoveredIds(['a', 'a', '', 'b']), ['a', 'b']);

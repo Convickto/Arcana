@@ -220,6 +220,13 @@ test('matchAttackVideoCard only matches attack events and prefers exact/longest 
     ),
     undefined
   );
+  assert.equal(
+    matchAttackVideoCard(
+      { id: 7, kind: 'attack', side: 'me', cardId: 'ignis_009', text: 'Localized text without card name.' },
+      CARD_CATALOG
+    )?.id,
+    'ignis_009'
+  );
 });
 
 test('getAttackPreview redirects off-lane attack onto surviving defender when allEnemyBoard is non-empty', () => {

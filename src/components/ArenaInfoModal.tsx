@@ -120,8 +120,8 @@ export function ArenaInfoModal({
                 Cartas ainda no seu grimório (ordenadas por custo, <strong className="text-[#F4D38B]">sem revelar a ordem de compra</strong>). As evoluções II e III ficam vinculadas fora do deck.
               </div>
               {deckEntries.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-white/15 bg-[#0C1018] py-10 text-center text-xs text-[#9BA3B4]">
-                  Seu grimório está vazio. Cada compra faltante causa 1 de dano ao seu Núcleo.
+                <div className="rounded-xl border border-dashed border-white/15 bg-[#0C1018] py-10 px-4 text-center text-xs text-[#9BA3B4]">
+                  Seu grimório está vazio. Não há dano de fadiga, mas você perderá imediatamente se ficar sem cartas no baralho, na mão e na mesa ao mesmo tempo.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -270,9 +270,9 @@ export function ArenaInfoModal({
                   </p>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-[#141A26] p-3 space-y-1">
-                  <div className="font-semibold text-[#F4D38B]">Evolução Direta & Fim de Grimório</div>
+                  <div className="font-semibold text-[#F4D38B]">Evolução Direta, Relíquias & Silêncio</div>
                   <p className="text-[#CFC8BB] leading-relaxed">
-                    Estágios II (5 Energia) e III (7 Energia) ficam fora do deck e evoluem após 1 turno em campo, preservando dano e relíquias. Criaturas abatidas (DEF 0) saem da mesa e não podem evoluir nem atacar. Se um jogador ficar sem cartas no baralho, na mão e na mesa ao mesmo tempo, perde imediatamente.
+                    Estágios II (5⚡) e III (7⚡) ficam fora do deck e evoluem após 1 turno em campo, preservando dano e até <strong>2 relíquias por criatura</strong> (Âncoras de Memória). Se um Desperto ficar sem cartas no grimório, na mão e na mesa ao mesmo tempo, o Silêncio vence imediatamente.
                   </p>
                 </div>
                 <div className="sm:col-span-2 flex items-center gap-3 rounded-xl border border-[#D4A359]/30 bg-[#141A26] p-3">
@@ -336,7 +336,7 @@ export function ArenaInfoModal({
                   </table>
                 </div>
                 <p className="text-[11px] text-[#9BA3B4]">
-                  Todos os 6 elementos estão ativos com linhagens completas (54 criaturas): <span className="text-[#E05230]">Fogo</span>, <span className="text-[#3A9BBF]">Água</span>, <span className="text-[#C8B08A]">Terra</span>, <span className="text-[#9BE3FF]">Ar</span>, <span className="text-[#7CE88F]">Natureza</span> e <span className="text-[#C99BFF]">Arcano</span>.
+                  Todos os 6 Acordes estão ativos (72 cartas: 54 criaturas, 9 magias e 9 relíquias): <span className="text-[#E05230]">Fogo</span>, <span className="text-[#3A9BBF]">Água</span>, <span className="text-[#C8B08A]">Terra</span>, <span className="text-[#9BE3FF]">Ar</span>, <span className="text-[#7CE88F]">Natureza</span> e <span className="text-[#C99BFF]">Arcano</span>.
                 </p>
               </div>
             </div>

@@ -23,7 +23,7 @@
         },
         "discoveredIds": {
           "type": "array",
-          "description": "Lista limitada (máx. 30) dos IDs de cartas descobertas."
+          "description": "Lista limitada (máx. 128) dos IDs de cartas descobertas."
         },
         "matchesPlayed": {
           "type": "number",

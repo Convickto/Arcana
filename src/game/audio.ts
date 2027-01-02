@@ -1,11 +1,25 @@
-/**
- * Motor de áudio procedural ARCANA via Web Audio API.
- * Inclui SFX completos (dano, cura, movimento, arrasto, flip, close-up, invocação,
- * evolução, magia, escudo, erro, vitória/derrota) e BGM em loop atmosférico (Portal & Arena).
- * Zero arquivos externos — funciona offline e em mobile sem falhas de rede.
- */
+import { resolveAssetUrl } from '../utils/assets';
+import {
+  AUDIO_PREFS_STORAGE_KEY,
+  BGM_PLAYLISTS,
+  DEFAULT_BGM_VOLUME,
+  clampBgmVolume,
+  computeTargetBgmVolume,
+  isTrackInMode,
+  parseStoredAudioPrefs,
+  pickNextBgmTrack,
+  serializeAudioPrefs,
+  type BgmMode,
+  type BgmTrack
+} from './bgmPlaylist';
 
-export type BgmMode = 'portal' | 'arena';
+export type { BgmMode, BgmTrack };
+
+interface AudioDeck {
+  el: HTMLAudioElement;
+  track: BgmTrack;
+  cleanup: () => void;
+}
 
 class ArcanaAudio {
   private ctx: AudioContext | null = null;
@@ -15,11 +29,74 @@ class ArcanaAudio {
 
   private _muted = false;
   private _bgmMuted = false;
+  private _bgmVolume = DEFAULT_BGM_VOLUME;
+  private _bgmPaused = false;
   private bgmMode: BgmMode | null = null;
+  private listeners = new Set<() => void>();
+
+  // Real audio BGM dual-deck state
+  private activeDeck: AudioDeck | null = null;
+  private activeVolume = 0;
+  private fadeTimer: number | null = null;
+  private outgoingDecks = new Set<{ el: HTMLAudioElement; timer: number | null }>();
+  private failedTrackIds = new Set<string>();
+  private pendingUnlockPlay = false;
+  private visibilityListenerBound = false;
+
+  // Fallback procedural BGM timer (used only if no MP3 track can load)
   private bgmTimer: number | null = null;
   private bgmStep = 0;
+  private useProceduralFallback = false;
+
   private lastDragMs = 0;
   private unlocked = false;
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      try {
+        const stored = window.localStorage.getItem(AUDIO_PREFS_STORAGE_KEY);
+        const prefs = parseStoredAudioPrefs(stored);
+        this._muted = prefs.muted;
+        this._bgmMuted = prefs.bgmMuted;
+        this._bgmVolume = prefs.bgmVolume;
+      } catch {
+        // Ignore blocked storage
+      }
+    }
+  }
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore listener errors
+      }
+    }
+  }
+
+  private persistPrefs(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(
+        AUDIO_PREFS_STORAGE_KEY,
+        serializeAudioPrefs({
+          muted: this._muted,
+          bgmMuted: this._bgmMuted,
+          bgmVolume: this._bgmVolume
+        })
+      );
+    } catch {
+      // Ignore storage quota or private mode failures
+    }
+  }
 
   get muted(): boolean {
     return this._muted;
@@ -30,10 +107,9 @@ class ArcanaAudio {
     if (this.sfxGain && this.ctx) {
       this.sfxGain.gain.setTargetAtTime(val ? 0.0001 : 0.9, this.ctx.currentTime, 0.04);
     }
-    this.syncBgmVolume();
-    if (!val && this.bgmMode && !this.bgmTimer) {
-      this.startLoopTimer();
-    }
+    this.persistPrefs();
+    this.syncBgmPlayback();
+    this.notify();
   }
 
   get bgmMuted(): boolean {
@@ -42,10 +118,36 @@ class ArcanaAudio {
 
   set bgmMuted(val: boolean) {
     this._bgmMuted = val;
-    this.syncBgmVolume();
-    if (!val && !this._muted && this.bgmMode && !this.bgmTimer) {
-      this.startLoopTimer();
+    this.persistPrefs();
+    this.syncBgmPlayback();
+    this.notify();
+  }
+
+  get bgmVolume(): number {
+    return this._bgmVolume;
+  }
+
+  set bgmVolume(val: number) {
+    const next = clampBgmVolume(val);
+    this._bgmVolume = next;
+    if (next > 0 && this._bgmMuted) {
+      this._bgmMuted = false;
     }
+    this.persistPrefs();
+    this.syncBgmPlayback(70);
+    this.notify();
+  }
+
+  get currentBgmTrack(): BgmTrack | null {
+    return this.activeDeck?.track ?? null;
+  }
+
+  private bindVisibilityListener(): void {
+    if (this.visibilityListenerBound || typeof document === 'undefined') return;
+    this.visibilityListenerBound = true;
+    document.addEventListener('visibilitychange', () => {
+      this.syncBgmPlayback();
+    });
   }
 
   private ensureContext(): AudioContext | null {
@@ -88,16 +190,73 @@ class ArcanaAudio {
   }
 
   public unlock(): void {
+    this.unlocked = true;
     this.ensureContext();
-    if (this.bgmMode && !this.bgmTimer && !this._muted && !this._bgmMuted) {
-      this.startLoopTimer();
+    if (this.bgmMode && !this._muted && !this._bgmMuted) {
+      if (this.useProceduralFallback) {
+        if (!this.bgmTimer) this.startLoopTimer();
+      } else if (!this.activeDeck) {
+        this.loadAndPlayTrackForMode(this.bgmMode);
+      } else if (this.pendingUnlockPlay || this.activeDeck.el.paused) {
+        this.tryPlayActiveDeck();
+      }
     }
   }
 
-  private syncBgmVolume(): void {
+  private getTargetVolume(): number {
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    return computeTargetBgmVolume({
+      mode: this.bgmMode,
+      muted: this._muted,
+      bgmMuted: this._bgmMuted,
+      paused: this._bgmPaused,
+      hidden: isHidden,
+      userVolume: this._bgmVolume,
+      trackGain: this.activeDeck?.track.gain ?? 1.0
+    });
+  }
+
+  private syncBgmPlayback(fadeDurationMs = 420): void {
+    if (this.useProceduralFallback) {
+      this.syncProceduralBgmVolume();
+      if (!this._muted && !this._bgmMuted && this._bgmVolume > 0 && this.bgmMode && !this.bgmTimer && this.unlocked) {
+        this.startLoopTimer();
+      }
+      return;
+    }
+
+    const target = this.getTargetVolume();
+
+    if (!this.bgmMode || this._muted || this._bgmMuted || this._bgmVolume <= 0) {
+      this.fadeActiveDeckTo(0, Math.min(fadeDurationMs, 260), true);
+      return;
+    }
+
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.fadeActiveDeckTo(0, 180, true);
+      return;
+    }
+
+    if (!this.activeDeck) {
+      this.loadAndPlayTrackForMode(this.bgmMode);
+      return;
+    }
+
+    if (this.activeDeck.el.paused) {
+      this.tryPlayActiveDeck();
+    }
+    this.fadeActiveDeckTo(target, fadeDurationMs, false);
+  }
+
+  private syncProceduralBgmVolume(): void {
     if (!this.bgmGain || !this.ctx) return;
-    const target = this._muted || this._bgmMuted || !this.bgmMode ? 0.0001 : this.bgmMode === 'arena' ? 0.15 : 0.11;
-    this.bgmGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.15);
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    const base = this.bgmMode === 'arena' ? 0.15 : 0.11;
+    const target =
+      this._muted || this._bgmMuted || !this.bgmMode || isHidden || this._bgmVolume <= 0
+        ? 0.0001
+        : (this._bgmPaused ? 0.04 : base) * this._bgmVolume;
+    this.bgmGain.gain.setTargetAtTime(Math.max(0.0001, target), this.ctx.currentTime, 0.15);
   }
 
   private playTone(
@@ -329,33 +488,259 @@ class ArcanaAudio {
     this.playTone(130.8, 98, 0.6, 'triangle', 0.06, 0.32, 'sfx', 480);
   }
 
-  // ——— BGM Procedural Loop (Dórian Arcano) ———
+  // ——— BGM Engine (MP3 Playlist com Crossfade + Fallback Procedural) ———
 
   public startBgm(mode: BgmMode): void {
-    if (this.bgmMode === mode && this.bgmTimer) return;
+    this.bindVisibilityListener();
+    const modeChanged = this.bgmMode !== mode;
     this.bgmMode = mode;
-    this.bgmStep = 0;
-    this.syncBgmVolume();
-    if (this.unlocked && !this._muted && !this._bgmMuted) {
-      this.startLoopTimer();
+
+    if (this.useProceduralFallback) {
+      if (modeChanged) this.bgmStep = 0;
+      this.syncProceduralBgmVolume();
+      if (this.unlocked && !this._muted && !this._bgmMuted && (!this.bgmTimer || modeChanged)) {
+        this.startLoopTimer();
+      }
+      return;
     }
+
+    // If the currently playing track belongs to the requested mode, keep it seamlessly without restarting
+    if (this.activeDeck && isTrackInMode(mode, this.activeDeck.track.id)) {
+      this.syncBgmPlayback();
+      return;
+    }
+
+    this.loadAndPlayTrackForMode(mode);
   }
 
   public stopBgm(): void {
     this.bgmMode = null;
+    this.pendingUnlockPlay = false;
+
     if (this.bgmTimer !== null) {
       window.clearInterval(this.bgmTimer);
       this.bgmTimer = null;
     }
-    this.syncBgmVolume();
+
+    if (this.activeDeck) {
+      this.retireActiveDeck(320);
+    }
+    this.syncProceduralBgmVolume();
   }
 
   public pauseBgm(paused: boolean): void {
-    if (!this.bgmGain || !this.ctx) return;
-    if (paused) {
-      this.bgmGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.18);
+    this._bgmPaused = paused;
+    this.syncBgmPlayback();
+  }
+
+  private loadAndPlayTrackForMode(mode: BgmMode): void {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+      return;
+    }
+
+    const prevTrackId = this.activeDeck?.track.id ?? null;
+    const nextTrack = pickNextBgmTrack(mode, prevTrackId, Math.random, BGM_PLAYLISTS, this.failedTrackIds);
+
+    if (!nextTrack) {
+      // Every MP3 track failed to load — fall back cleanly to procedural loop
+      this.useProceduralFallback = true;
+      this.syncProceduralBgmVolume();
+      if (this.unlocked && !this._muted && !this._bgmMuted) {
+        this.startLoopTimer();
+      }
+      return;
+    }
+
+    if (this.activeDeck) {
+      this.retireActiveDeck(850);
+    }
+
+    const el = new Audio(resolveAssetUrl(nextTrack.src));
+    el.preload = 'auto';
+    el.volume = 0;
+
+    // Seamless native loop when mode only has 1 playable track
+    const playableCount = BGM_PLAYLISTS[mode].filter((t) => !this.failedTrackIds.has(t.id)).length;
+    el.loop = playableCount <= 1;
+
+    const onEnded = () => {
+      if (this.activeDeck?.el !== el) return;
+      if (this.bgmMode && !this._muted && !this._bgmMuted) {
+        this.loadAndPlayTrackForMode(this.bgmMode);
+      }
+    };
+
+    const onError = () => {
+      if (this.activeDeck?.el !== el) return;
+      this.failedTrackIds.add(nextTrack.id);
+      this.clearActiveDeckImmediate();
+      if (this.bgmMode) {
+        this.loadAndPlayTrackForMode(this.bgmMode);
+      }
+    };
+
+    el.addEventListener('ended', onEnded);
+    el.addEventListener('error', onError);
+
+    const cleanup = () => {
+      el.removeEventListener('ended', onEnded);
+      el.removeEventListener('error', onError);
+    };
+
+    this.activeDeck = { el, track: nextTrack, cleanup };
+    this.activeVolume = 0;
+    this.notify();
+
+    if (!this._muted && !this._bgmMuted && this._bgmVolume > 0 && !(typeof document !== 'undefined' && document.hidden)) {
+      this.tryPlayActiveDeck();
+    }
+  }
+
+  private tryPlayActiveDeck(): void {
+    const deck = this.activeDeck;
+    if (!deck || this._muted || this._bgmMuted) return;
+
+    const target = this.getTargetVolume();
+    deck.el.muted = false;
+    const playPromise = deck.el.play();
+
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          if (this.activeDeck !== deck) return;
+          this.pendingUnlockPlay = false;
+          this.unlocked = true;
+          this.fadeActiveDeckTo(this.getTargetVolume(), 900, false);
+        })
+        .catch(() => {
+          if (this.activeDeck !== deck) return;
+          // Autoplay blocked until first pointer/keyboard gesture
+          this.pendingUnlockPlay = true;
+        });
     } else {
-      this.syncBgmVolume();
+      this.pendingUnlockPlay = false;
+      this.fadeActiveDeckTo(target, 900, false);
+    }
+  }
+
+  private fadeActiveDeckTo(target: number, durationMs: number, pauseAtZero: boolean): void {
+    const deck = this.activeDeck;
+    if (!deck || typeof window === 'undefined') return;
+
+    if (this.fadeTimer !== null) {
+      window.clearInterval(this.fadeTimer);
+      this.fadeTimer = null;
+    }
+
+    const clampedTarget = Math.max(0, Math.min(1, target));
+    const startVol = this.activeVolume;
+
+    if (Math.abs(clampedTarget - startVol) < 0.005 || durationMs <= 0) {
+      this.activeVolume = clampedTarget;
+      try {
+        deck.el.volume = clampedTarget;
+      } catch {
+        // Ignore read-only volume platforms
+      }
+      if (clampedTarget === 0 && pauseAtZero) {
+        deck.el.pause();
+      }
+      return;
+    }
+
+    const steps = Math.max(1, Math.round(durationMs / 35));
+    let step = 0;
+
+    this.fadeTimer = window.setInterval(() => {
+      if (this.activeDeck !== deck) {
+        if (this.fadeTimer !== null) {
+          window.clearInterval(this.fadeTimer);
+          this.fadeTimer = null;
+        }
+        return;
+      }
+
+      step += 1;
+      const t = Math.min(1, step / steps);
+      const nextVol = startVol + (clampedTarget - startVol) * t;
+      this.activeVolume = nextVol;
+
+      try {
+        deck.el.volume = Math.max(0, Math.min(1, nextVol));
+      } catch {
+        // Ignore read-only volume platforms
+      }
+
+      if (t >= 1) {
+        if (this.fadeTimer !== null) {
+          window.clearInterval(this.fadeTimer);
+          this.fadeTimer = null;
+        }
+        if (clampedTarget === 0 && pauseAtZero) {
+          deck.el.pause();
+        }
+      }
+    }, 35);
+  }
+
+  private retireActiveDeck(fadeOutMs: number): void {
+    const deck = this.activeDeck;
+    if (!deck) return;
+
+    if (this.fadeTimer !== null) {
+      window.clearInterval(this.fadeTimer);
+      this.fadeTimer = null;
+    }
+
+    deck.cleanup();
+    this.activeDeck = null;
+    const startVol = this.activeVolume;
+    this.activeVolume = 0;
+
+    if (typeof window === 'undefined' || startVol <= 0.01 || fadeOutMs <= 0 || deck.el.paused) {
+      deck.el.pause();
+      deck.el.removeAttribute('src');
+      deck.el.load();
+      return;
+    }
+
+    const entry: { el: HTMLAudioElement; timer: number | null } = { el: deck.el, timer: null };
+    this.outgoingDecks.add(entry);
+
+    const steps = Math.max(1, Math.round(fadeOutMs / 35));
+    let step = 0;
+
+    entry.timer = window.setInterval(() => {
+      step += 1;
+      const t = Math.min(1, step / steps);
+      const vol = startVol * (1 - t);
+      try {
+        entry.el.volume = Math.max(0, Math.min(1, vol));
+      } catch {
+        // Ignore read-only volume platforms
+      }
+      if (t >= 1) {
+        if (entry.timer !== null) window.clearInterval(entry.timer);
+        this.outgoingDecks.delete(entry);
+        entry.el.pause();
+        entry.el.removeAttribute('src');
+        entry.el.load();
+      }
+    }, 35);
+  }
+
+  private clearActiveDeckImmediate(): void {
+    if (this.fadeTimer !== null) {
+      window.clearInterval(this.fadeTimer);
+      this.fadeTimer = null;
+    }
+    if (this.activeDeck) {
+      this.activeDeck.cleanup();
+      this.activeDeck.el.pause();
+      this.activeDeck.el.removeAttribute('src');
+      this.activeDeck.el.load();
+      this.activeDeck = null;
+      this.activeVolume = 0;
     }
   }
 

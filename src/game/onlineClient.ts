@@ -85,16 +85,33 @@ export async function checkOnlineServerStatus(): Promise<{
   }
 }
 
+export const RECONNECT_BACKOFF_MS = [800, 1600, 3200, 5000] as const;
+
+export function getReconnectDelayMs(attemptIndex: number): number | null {
+  if (!Number.isInteger(attemptIndex) || attemptIndex < 0) return null;
+  return RECONNECT_BACKOFF_MS[attemptIndex] ?? null;
+}
+
+let fallbackActionCounter = 0;
+
+export function createClientActionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  fallbackActionCounter += 1;
+  return `act_${Date.now().toString(36)}_${fallbackActionCounter.toString(36)}`;
+}
+
 /**
  * Browser WebSocket client for an authoritative ARCANA MatchRoom Durable Object.
- * Includes heartbeat pings and a single automatic reconnect attempt on drop.
+ * Includes heartbeat pings, idempotent actionIds, and multi-attempt backoff reconnects.
  */
 export class OnlineMatchClient {
   private ws: WebSocket | null = null;
   private heartbeatTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private disposed = false;
-  private reconnectUsed = false;
+  private reconnectAttempts = 0;
   private callbacks: OnlineClientCallbacks = {};
   public readonly roomCode: string;
   private readonly identity: JoinIdentity;
@@ -108,6 +125,18 @@ export class OnlineMatchClient {
     this.callbacks = callbacks;
   }
 
+  private scheduleReconnect(): boolean {
+    const delay = getReconnectDelayMs(this.reconnectAttempts);
+    if (delay === null) return false;
+    this.reconnectAttempts += 1;
+    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delay);
+    return true;
+  }
+
   public connect(): void {
     if (this.disposed) return;
     try {
@@ -119,7 +148,7 @@ export class OnlineMatchClient {
           ws.close();
           return;
         }
-        this.reconnectUsed = false;
+        this.reconnectAttempts = 0;
         const joinPayload: JoinRoomPayload = {
           type: 'JOIN_ROOM',
           playerId: this.identity.playerId,
@@ -159,14 +188,9 @@ export class OnlineMatchClient {
 
       ws.addEventListener('close', () => {
         this.stopHeartbeat();
-        if (this.disposed) return;
-        if (!this.reconnectUsed) {
-          this.reconnectUsed = true;
-          if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
-          this.reconnectTimer = window.setTimeout(() => {
-            this.reconnectTimer = null;
-            this.connect();
-          }, 1200);
+        if (this.disposed || this.ws !== ws) return;
+        this.ws = null;
+        if (this.scheduleReconnect()) {
           return;
         }
         this.callbacks.onClose?.();
@@ -176,6 +200,9 @@ export class OnlineMatchClient {
         // Error is followed by close event where fallback/reconnect happens
       });
     } catch {
+      if (this.scheduleReconnect()) {
+        return;
+      }
       this.callbacks.onError?.('Não foi possível conectar ao servidor da partida.');
       this.callbacks.onClose?.();
     }
@@ -184,7 +211,11 @@ export class OnlineMatchClient {
   public send(action: ClientActionMessage): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {
-      this.ws.send(JSON.stringify(action));
+      const payload =
+        action.type === 'PING' || action.actionId
+          ? action
+          : { ...action, actionId: createClientActionId() };
+      this.ws.send(JSON.stringify(payload));
       return true;
     } catch {
       return false;
@@ -310,7 +341,10 @@ export function startMatchmaking(
       } else if (msg.type === 'MATCH_FOUND') {
         settled = true;
         cleanup();
-        const client = new OnlineMatchClient(msg.roomCode, identity);
+        const client = new OnlineMatchClient(msg.roomCode, {
+          ...identity,
+          handSize: msg.handSize ?? identity.handSize
+        });
         callbacks.onMatchFound(msg.roomCode, msg.opponentName, client);
       } else if (msg.type === 'ERROR') {
         settled = true;
@@ -431,7 +465,10 @@ export class LobbyPresenceClient {
             this.callbacks.onChallengeEnded?.(msg.challengeId, msg.byNickname, msg.reason);
             break;
           case 'MATCH_FOUND': {
-            const client = new OnlineMatchClient(msg.roomCode, this.identity);
+            const client = new OnlineMatchClient(msg.roomCode, {
+              ...this.identity,
+              handSize: msg.handSize ?? this.identity.handSize
+            });
             this.callbacks.onMatchFound?.(msg.roomCode, msg.opponentName, client);
             break;
           }
@@ -484,7 +521,11 @@ export class LobbyPresenceClient {
   }
 
   public sendChallenge(targetPlayerId: string): boolean {
-    return this.sendRaw({ type: 'CHALLENGE_SEND', targetPlayerId });
+    return this.sendRaw({
+      type: 'CHALLENGE_SEND',
+      targetPlayerId,
+      handSize: this.identity.handSize
+    });
   }
 
   public respondToChallenge(challengeId: string, accept: boolean): boolean {

@@ -696,6 +696,10 @@ export function matchAttackVideoCard(
   catalog: CardDef[]
 ): CardDef | undefined {
   if (ev.kind !== 'attack') return undefined;
+  if (ev.cardId) {
+    const byId = catalog.find((c) => c.id === ev.cardId && Boolean(c.videoPath));
+    if (byId) return byId;
+  }
   const text = ev.text.toLowerCase();
   const candidates = catalog
     .filter((c) => Boolean(c.videoPath))
@@ -724,11 +728,27 @@ export function calloutFromLogEvent(
   if (ev.kind === 'phase') return null;
   const text = ev.text.toLowerCase();
   const mentionsHiddenCard = text.includes('carta oculta');
-  const sortedCatalog = Object.values(CARD_MAP).sort((a, b) => b.name.length - a.name.length);
-  const matchedCard = extra?.card ?? sortedCatalog.find((c) => text.includes(c.name.toLowerCase()));
+  const structuredPrimary =
+    (ev.relicId ? CARD_MAP[ev.relicId] : undefined) ??
+    (ev.cardId ? CARD_MAP[ev.cardId] : undefined);
+  const structuredSecondary =
+    ev.relicId && ev.cardId
+      ? CARD_MAP[ev.cardId]
+      : ev.fromCardId
+        ? CARD_MAP[ev.fromCardId]
+        : undefined;
+  const sortedCatalog =
+    structuredPrimary || (ev.kind === 'summon' && ev.side === 'opponent' && !ev.cardId)
+      ? null
+      : Object.values(CARD_MAP).sort((a, b) => b.name.length - a.name.length);
+  const matchedCard =
+    extra?.card ??
+    structuredPrimary ??
+    sortedCatalog?.find((c) => text.includes(c.name.toLowerCase()));
   const matchedTarget =
     extra?.targetCard ??
-    (matchedCard
+    structuredSecondary ??
+    (matchedCard && sortedCatalog
       ? sortedCatalog.find((c) => c.id !== matchedCard.id && text.includes(c.name.toLowerCase()))
       : undefined);
 

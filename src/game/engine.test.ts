@@ -20,6 +20,7 @@ import {
   resolveDiscardPick,
   canEvolveCreature,
   equipRelic,
+  MAX_RELICS_PER_CREATURE,
   getCreatureCurrentDef,
   getCreatureMaxDef,
   getCreatureAttack
@@ -40,19 +41,19 @@ function deterministicRng() {
   };
 }
 
-test('card catalog includes all 6 elemental lineages (54 creatures, 6 spells, 6 relics = 66)', () => {
+test('card catalog includes all 6 elemental lineages (54 creatures, 9 spells, 9 relics = 72)', () => {
   const creatures = CARD_CATALOG.filter((c) => c.category === 'creature');
   const stage1 = creatures.filter((c) => c.stage === 1);
   const evolved = creatures.filter((c) => (c.stage ?? 1) >= 2);
   const spells = CARD_CATALOG.filter((c) => c.category === 'spell');
   const relics = CARD_CATALOG.filter((c) => c.category === 'relic');
 
-  assert.equal(CARD_CATALOG.length, 66);
+  assert.equal(CARD_CATALOG.length, 72);
   assert.equal(stage1.length, 18);
   assert.equal(evolved.length, 36);
   assert.equal(creatures.length, 54);
-  assert.equal(spells.length, 6);
-  assert.equal(relics.length, 6);
+  assert.equal(spells.length, 9);
+  assert.equal(relics.length, 9);
 });
 
 test('asymmetric elemental matrix is non-circular and balanced across all 6 elements', () => {
@@ -1250,3 +1251,63 @@ test('defeated creatures cannot receive buff/heal spells and equipRelic reveals 
   assert.doesNotMatch(equipped.state.log[0].hiddenText ?? '', /Ignis/);
 });
 
+test('direct_damage_2 refuses empty slot when enemy creatures exist and mapEventForSeat preserves Fog-of-War on structured IDs', () => {
+  // 1. direct_damage_2 cannot bypass enemy creatures via an empty targetSlot
+  const s = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  s.players.player.energy = 4;
+  s.players.player.hand = ['spell_001']; // direct_damage_2
+  s.players.ai.board = [null, makeTestCreature('nympha_001', 1, { revealed: true }), null];
+  const prevHp = s.players.ai.coreHp;
+
+  const invalidCast = castSpell(s, 'player', 0, 'ai', 0);
+  assert.equal(invalidCast.ok, false);
+  assert.equal(invalidCast.state.players.player.energy, 4);
+  assert.equal(invalidCast.state.players.player.hand.length, 1);
+  assert.equal(invalidCast.state.players.ai.coreHp, prevHp);
+
+  // Hitting the occupied creature succeeds
+  const validCast = castSpell(s, 'player', 0, 'ai', 1);
+  assert.equal(validCast.ok, true);
+  assert.equal(validCast.state.log[0].cardId, 'spell_001');
+
+  // 2. mapEventForSeat hides unrevealed cardId on opponent summon/relic, but exposes relicId and evolve IDs
+  const fogState = createOnlineGameState('Ana', DEFAULT_PLAYER_DECK_30, 'Bia', AI_DECK_NYMPHA_CONTROL_30, deterministicRng(), 4);
+  fogState.players.player.energy = 10;
+  fogState.players.player.hand = ['ignis_001', 'relic_004'];
+  const sum = summonCreature(fogState, 'player', 0, 0);
+  assert.equal(sum.ok, true);
+  const sumEv = sum.state.log[0];
+  assert.equal(mapEventForSeat(sumEv, 'player').cardId, 'ignis_001');
+  assert.equal(mapEventForSeat(sumEv, 'ai').cardId, undefined);
+
+  const rel = equipRelic(sum.state, 'player', 0, 0);
+  assert.equal(rel.ok, true);
+  const relEv = rel.state.log[0];
+  assert.equal(mapEventForSeat(relEv, 'ai').relicId, 'relic_004');
+  assert.equal(mapEventForSeat(relEv, 'ai').cardId, undefined);
+
+  rel.state.players.player.board[0]!.turnsOnBoard = 1;
+  const evo = evolveCreature(rel.state, 'player', 0, 'ignis_003');
+  assert.equal(evo.ok, true);
+  const evoEv = evo.state.log[0];
+  assert.equal(mapEventForSeat(evoEv, 'ai').cardId, 'ignis_003');
+  assert.equal(mapEventForSeat(evoEv, 'ai').fromCardId, 'ignis_001');
+});
+
+test('MAX_RELICS_PER_CREATURE enforces cap of 2 relics per creature and supports Wave-1 relics', () => {
+  assert.equal(MAX_RELICS_PER_CREATURE, 2);
+  let state = createInitialGameState(DEFAULT_PLAYER_DECK_30, AI_DECK_NYMPHA_CONTROL_30, deterministicRng());
+  state.players.player.energy = 10;
+  state.players.player.board = [makeTestCreature('terra_001', 0, { revealed: true }), null, null];
+  state.players.player.hand = ['relic_007', 'relic_008', 'relic_009'];
+
+  const r1 = equipRelic(state, 'player', 0, 0);
+  assert.equal(r1.ok, true);
+  const r2 = equipRelic(r1.state, 'player', 0, 0);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.state.players.player.board[0]?.relics.length, 2);
+
+  const r3 = equipRelic(r2.state, 'player', 0, 0);
+  assert.equal(r3.ok, false);
+  assert.match(r3.error ?? '', /Limite de 2 relíquias/);
+});

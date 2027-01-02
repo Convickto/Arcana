@@ -533,7 +533,14 @@ export function MatchLobbyModal({
                   <div className="text-sm font-semibold text-[#F6F0E4] truncate">
                     {incomingChallenge.fromNickname} <span className="font-mono text-xs text-[#F4D38B]">Nv. {incomingChallenge.fromLevel}</span>
                   </div>
-                  <div className="text-[11px] text-[#BEB7AA]">te desafiou para um duelo 1v1!</div>
+                  <div className="text-[11px] text-[#BEB7AA]">
+                    te desafiou para um duelo 1v1!
+                    {incomingChallenge.handSize ? (
+                      <span className="ml-1.5 font-mono text-[#F4D38B]">
+                        · Mão {incomingChallenge.handSize} cartas
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
               </div>
               <span className="font-mono text-xs font-bold text-[#F4D38B] tabular-nums shrink-0">

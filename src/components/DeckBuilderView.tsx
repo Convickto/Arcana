@@ -74,12 +74,21 @@ export function DeckBuilderView({
       .sort((a, b) => a.card.cost - b.card.cost || a.card.name.localeCompare(b.card.name));
   }, [countById]);
 
+  const poolCounts = useMemo(
+    () => ({
+      creature: deckableCards.filter((c) => c.category === 'creature').length,
+      spell: deckableCards.filter((c) => c.category === 'spell').length,
+      relic: deckableCards.filter((c) => c.category === 'relic').length
+    }),
+    [deckableCards]
+  );
+
   const curveCounts = useMemo(() => {
-    const counts: Record<number, number> = { 1: 0, 2: 0, 3: 0 };
+    const counts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
     for (const id of draft) {
       const c = CARD_MAP[id];
       if (!c) continue;
-      const bucket = Math.min(3, Math.max(1, c.cost));
+      const bucket = Math.min(7, Math.max(1, c.cost));
       counts[bucket] = (counts[bucket] ?? 0) + 1;
     }
     return counts;
@@ -179,9 +188,9 @@ export function DeckBuilderView({
             <div className="grid grid-cols-4 sm:flex items-center gap-1 rounded-lg bg-[#141A26] p-1 border border-white/8">
               {([
                 { id: 'all', short: 'Todas', label: `Todas (${deckableCards.length})` },
-                { id: 'creature', short: 'Criaturas', label: 'Criaturas (6)' },
-                { id: 'spell', short: 'Magias', label: 'Magias (6)' },
-                { id: 'relic', short: 'Relíquias', label: 'Relíquias (6)' }
+                { id: 'creature', short: 'Criaturas', label: `Criaturas (${poolCounts.creature})` },
+                { id: 'spell', short: 'Magias', label: `Magias (${poolCounts.spell})` },
+                { id: 'relic', short: 'Relíquias', label: `Relíquias (${poolCounts.relic})` }
               ] as const).map((tab) => (
                 <button
                   key={tab.id}
@@ -366,22 +375,39 @@ export function DeckBuilderView({
             </div>
           </div>
 
-          {/* Energy Curve SVG */}
+          {/* Energy Curve SVG (1–7) */}
           <div className="space-y-2 border-t border-white/10 pt-4">
-            <div className="text-xs font-medium text-[#9BA3B4]">Curva de Energia</div>
-            <svg viewBox="0 0 240 110" className="w-full h-auto" role="img" aria-label="Curva de energia do deck">
-              {[1, 2, 3].map((cost, idx) => {
+            <div className="flex items-center justify-between text-xs font-medium text-[#9BA3B4]">
+              <span>Curva de Energia</span>
+              <span className="font-mono text-[10.5px] text-[#788296]">1–7⚡</span>
+            </div>
+            <svg viewBox="0 0 280 110" className="w-full h-auto" role="img" aria-label="Curva de energia do deck de custo 1 a 7">
+              {[1, 2, 3, 4, 5, 6, 7].map((cost, idx) => {
                 const count = curveCounts[cost] ?? 0;
-                const h = (count / maxCurve) * 56;
-                const x = 28 + idx * 72;
+                const h = count > 0 ? Math.max(6, (count / maxCurve) * 56) : 3;
+                const x = 10 + idx * 38;
                 return (
                   <g key={cost}>
-                    <rect x={x} y={80 - h} width={44} height={Math.max(4, h)} rx="3" fill="#D4A359" />
-                    <text x={x + 22} y={73 - h} textAnchor="middle" fill="#F4E2B8" fontSize="11" fontFamily="IBM Plex Mono">
+                    <rect
+                      x={x}
+                      y={80 - h}
+                      width={28}
+                      height={h}
+                      rx="3"
+                      fill={count > 0 ? '#D4A359' : 'rgba(255,255,255,0.12)'}
+                    />
+                    <text
+                      x={x + 14}
+                      y={73 - h}
+                      textAnchor="middle"
+                      fill={count > 0 ? '#F4E2B8' : '#636C7F'}
+                      fontSize="10.5"
+                      fontFamily="IBM Plex Mono"
+                    >
                       {count}
                     </text>
-                    <text x={x + 22} y="100" textAnchor="middle" fill="#9BA3B4" fontSize="11">
-                      Custo {cost}
+                    <text x={x + 14} y="100" textAnchor="middle" fill="#9BA3B4" fontSize="10.5">
+                      {cost}⚡
                     </text>
                   </g>
                 );

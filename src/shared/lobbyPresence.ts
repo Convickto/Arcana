@@ -1,4 +1,10 @@
-import type { OnlinePlayerStatus, OnlinePlayerSummary } from './protocol';
+import {
+  DEFAULT_HAND_SIZE,
+  normalizeHandSize,
+  type HandSizeOption,
+  type OnlinePlayerStatus,
+  type OnlinePlayerSummary
+} from './protocol';
 
 export const CHALLENGE_TTL_MS = 25_000;
 
@@ -14,6 +20,7 @@ export interface PendingChallengeRecord {
   fromPlayerId: string;
   fromNickname: string;
   fromLevel: number;
+  handSize: HandSizeOption;
   toPlayerId: string;
   toNickname: string;
   createdAtMs: number;
@@ -109,7 +116,8 @@ export function createChallenge(
   toPlayerId: string,
   challengeId: string,
   nowMs: number,
-  ttlMs = CHALLENGE_TTL_MS
+  ttlMs = CHALLENGE_TTL_MS,
+  handSize: HandSizeOption = DEFAULT_HAND_SIZE
 ): CreateChallengeResult {
   pruneExpiredChallenges(state, nowMs);
 
@@ -137,6 +145,7 @@ export function createChallenge(
     fromPlayerId: from.playerId,
     fromNickname: from.nickname,
     fromLevel: from.level,
+    handSize: normalizeHandSize(handSize),
     toPlayerId: to.playerId,
     toNickname: to.nickname,
     createdAtMs: nowMs,
@@ -211,4 +220,50 @@ export function removePlayerFromLobby(
     }
   }
   return affected;
+}
+
+/**
+ * Releases `'busy'` lobby players back to `'available'` when their match finishes.
+ * Returns true if at least one player record transitioned from `'busy'`.
+ */
+export function releaseBusyPlayers(
+  state: LobbyRegistryState,
+  playerIds: string[],
+  queueingPlayerIds?: ReadonlySet<string>
+): boolean {
+  let changed = false;
+  for (const playerId of playerIds) {
+    if (!playerId) continue;
+    const rec = state.players.get(playerId);
+    if (!rec || rec.status !== 'busy') continue;
+    if (queueingPlayerIds?.has(playerId)) {
+      rec.status = 'queueing';
+    } else {
+      rec.status = 'available';
+    }
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Finds the closest-level waiting player in queue whose `handSize` matches `targetHandSize`.
+ * Never pairs mismatched `handSize` preferences.
+ */
+export function findBestQueueOpponentIndex<T extends { level: number; handSize: HandSizeOption }>(
+  queue: readonly T[],
+  targetLevel: number,
+  targetHandSize: HandSizeOption
+): number {
+  let bestIdx = -1;
+  let bestDiff = Infinity;
+  for (let i = 0; i < queue.length; i++) {
+    if (queue[i].handSize !== targetHandSize) continue;
+    const diff = Math.abs(queue[i].level - targetLevel);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 }

@@ -32,7 +32,9 @@ import {
   CHALLENGE_TTL_MS,
   createChallenge,
   createLobbyRegistryState,
+  findBestQueueOpponentIndex,
   pruneExpiredChallenges,
+  releaseBusyPlayers,
   removePlayerFromLobby,
   respondToChallenge
 } from '../src/shared/lobbyPresence';
@@ -91,6 +93,8 @@ declare const WebSocketPair: {
 };
 
 const TURN_DURATION_MS = 60_000;
+const DISCONNECT_GRACE_MS = 45_000;
+const MAX_PROCESSED_ACTION_IDS = 64;
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function makeRoomCode(length = 6): string {
@@ -159,6 +163,7 @@ interface QueueEntry {
   nickname: string;
   deck: string[];
   level: number;
+  handSize: HandSizeOption;
   joinedAt: number;
 }
 
@@ -243,6 +248,23 @@ export class Matchmaker {
       });
     }
 
+    if (url.pathname === '/match-ended' && request.method === 'POST') {
+      let playerIds: string[] = [];
+      try {
+        const body = (await request.json()) as { playerIds?: unknown };
+        if (Array.isArray(body.playerIds)) {
+          playerIds = body.playerIds.filter((id): id is string => typeof id === 'string');
+        }
+      } catch {
+        // Ignore malformed payload
+      }
+      const queueingIds = new Set(this.queue.map((e) => e.playerId));
+      if (releaseBusyPlayers(this.lobby, playerIds, queueingIds)) {
+        this.broadcastPresence();
+      }
+      return jsonResponse({ ok: true });
+    }
+
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('WebSocket upgrade required', { status: 426 });
     }
@@ -288,13 +310,12 @@ export class Matchmaker {
         this.playerSockets.set(playerId, server);
         this.socketPlayerIds.set(server, playerId);
 
-        const existing = this.lobby.players.get(playerId);
         const inQueue = this.queue.some((q) => q.playerId === playerId);
         this.lobby.players.set(playerId, {
           playerId,
           nickname: sanitizeNickname(payload.nickname, 'Desperto'),
           level: typeof payload.level === 'number' ? Math.max(1, Math.floor(payload.level)) : 1,
-          status: inQueue ? 'queueing' : existing?.status === 'busy' ? 'available' : 'available'
+          status: inQueue ? 'queueing' : 'available'
         });
 
         this.broadcastPresence();
@@ -308,6 +329,7 @@ export class Matchmaker {
           return;
         }
         const targetPlayerId = typeof parsed.targetPlayerId === 'string' ? parsed.targetPlayerId : '';
+        const challengeHandSize = normalizeHandSize(parsed.handSize);
         const challengeId = makeRoomCode(8);
         const result = createChallenge(
           this.lobby,
@@ -315,7 +337,8 @@ export class Matchmaker {
           targetPlayerId,
           challengeId,
           Date.now(),
-          CHALLENGE_TTL_MS
+          CHALLENGE_TTL_MS,
+          challengeHandSize
         );
         if (!result.ok) {
           safeSend(server, { type: 'ERROR', message: result.error });
@@ -331,6 +354,7 @@ export class Matchmaker {
             fromPlayerId: challenge.fromPlayerId,
             fromNickname: challenge.fromNickname,
             fromLevel: challenge.fromLevel,
+            handSize: challenge.handSize,
             expiresAtMs: challenge.expiresAtMs
           }
         });
@@ -416,13 +440,15 @@ export class Matchmaker {
           type: 'MATCH_FOUND',
           roomCode,
           seat: 'player',
-          opponentName: challenge.toNickname
+          opponentName: challenge.toNickname,
+          handSize: challenge.handSize
         });
         const sentTo = safeSend(toWs, {
           type: 'MATCH_FOUND',
           roomCode,
           seat: 'ai',
-          opponentName: challenge.fromNickname
+          opponentName: challenge.fromNickname,
+          handSize: challenge.handSize
         });
         if (!sentFrom || !sentTo) {
           const fromRec = this.lobby.players.get(challenge.fromPlayerId);
@@ -494,6 +520,7 @@ export class Matchmaker {
           nickname: sanitizeNickname(payload.nickname, 'Desperto'),
           deck: payload.deck,
           level: typeof payload.level === 'number' ? Math.max(1, Math.floor(payload.level)) : 1,
+          handSize: normalizeHandSize(payload.handSize),
           joinedAt: Date.now()
         };
 
@@ -501,20 +528,13 @@ export class Matchmaker {
         const lobbyRec = this.lobby.players.get(playerId);
         if (lobbyRec) lobbyRec.status = 'queueing';
 
-        // Find the closest-level live waiting opponent if any
+        // Find the closest-level live waiting opponent with matching handSize
         this.queue = this.queue.filter(
           (e) => typeof e.ws.readyState !== 'number' || e.ws.readyState === 1
         );
         while (this.queue.length > 0) {
-          let bestIdx = 0;
-          let bestDiff = Math.abs(this.queue[0].level - incoming.level);
-          for (let i = 1; i < this.queue.length; i++) {
-            const diff = Math.abs(this.queue[i].level - incoming.level);
-            if (diff < bestDiff) {
-              bestDiff = diff;
-              bestIdx = i;
-            }
-          }
+          const bestIdx = findBestQueueOpponentIndex(this.queue, incoming.level, incoming.handSize);
+          if (bestIdx === -1) break;
           const opponent = this.queue.splice(bestIdx, 1)[0];
           const roomCode = makeRoomCode(6);
 
@@ -522,7 +542,8 @@ export class Matchmaker {
             type: 'MATCH_FOUND',
             roomCode,
             seat: 'player',
-            opponentName: incoming.nickname
+            opponentName: incoming.nickname,
+            handSize: incoming.handSize
           });
           if (!notifiedOpponent) {
             // Stale opponent socket; try next player in queue
@@ -532,7 +553,8 @@ export class Matchmaker {
             type: 'MATCH_FOUND',
             roomCode,
             seat: 'ai',
-            opponentName: opponent.nickname
+            opponentName: opponent.nickname,
+            handSize: incoming.handSize
           });
           const oppRec = this.lobby.players.get(opponent.playerId);
           if (oppRec) oppRec.status = 'busy';
@@ -573,13 +595,16 @@ interface StoredRoom {
     ai?: SeatRecord;
   };
   turnDeadlineMs?: number;
+  disconnectedAt?: Partial<Record<Side, number>>;
+  disconnectDeadlineMs?: number;
+  processedActionIds?: string[];
   endReason?: 'core_zero' | 'deck_empty' | 'surrender' | 'disconnect_timeout';
 }
 
 /**
  * Authoritative 1v1 MatchRoom Durable Object.
- * Validates decks, enforces turn ownership, strips hidden hand/deck data per player,
- * and manages 60-second turn timers using Durable Object Alarms.
+ * Validates decks, enforces turn ownership, deduplicates actionIds, strips hidden data per player,
+ * manages 60s turn timers + 45s disconnect_timeout via Durable Object Alarms, and frees busy lobby seats.
  */
 export class MatchRoom {
   private room: StoredRoom | null = null;
@@ -587,7 +612,7 @@ export class MatchRoom {
   private socketSeat = new Map<CfWebSocket, Side>();
   private actionChain: Promise<void> = Promise.resolve();
 
-  constructor(private readonly ctx: CfDurableObjectState, _env: Env) {}
+  constructor(private readonly ctx: CfDurableObjectState, private readonly env: Env) {}
 
   private async ensureLoaded(roomCode: string): Promise<StoredRoom> {
     if (this.room) return this.room;
@@ -611,15 +636,83 @@ export class MatchRoom {
     }
   }
 
-  private async scheduleTurnAlarm(room: StoredRoom): Promise<void> {
+  private async notifyMatchEnded(room: StoredRoom): Promise<void> {
+    const playerIds = [room.seats.player?.playerId, room.seats.ai?.playerId].filter(
+      (id): id is string => typeof id === 'string' && id.length > 0
+    );
+    if (playerIds.length === 0) return;
+    try {
+      const mm = this.env.MATCHMAKER.get(this.env.MATCHMAKER.idFromName('global'));
+      await mm.fetch(
+        new Request('https://internal/match-ended', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ playerIds })
+        })
+      );
+    } catch {
+      // Non-fatal if Matchmaker notification fails transiently
+    }
+  }
+
+  private normalizeActionId(raw: unknown): string | undefined {
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim().slice(0, 64);
+    return trimmed || undefined;
+  }
+
+  private isDuplicateAction(room: StoredRoom, actionId: string | undefined): boolean {
+    if (!actionId || !room.processedActionIds) return false;
+    return room.processedActionIds.includes(actionId);
+  }
+
+  private markActionProcessed(room: StoredRoom, actionId: string | undefined): void {
+    if (!actionId) return;
+    const next = [...(room.processedActionIds ?? []), actionId];
+    room.processedActionIds = next.slice(-MAX_PROCESSED_ACTION_IDS);
+  }
+
+  private resetTurnDeadline(room: StoredRoom, now = Date.now()): void {
     if (!room.game || room.game.status !== 'playing') {
       room.turnDeadlineMs = undefined;
+      return;
+    }
+    room.turnDeadlineMs = now + TURN_DURATION_MS;
+  }
+
+  private async rescheduleAlarm(room: StoredRoom): Promise<void> {
+    if (!room.game || room.game.status !== 'playing') {
+      room.turnDeadlineMs = undefined;
+      room.disconnectedAt = undefined;
+      room.disconnectDeadlineMs = undefined;
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    const deadline = Date.now() + TURN_DURATION_MS;
-    room.turnDeadlineMs = deadline;
-    await this.ctx.storage.setAlarm(deadline);
+    const dcTimes = Object.values(room.disconnectedAt ?? {}).filter(
+      (t): t is number => typeof t === 'number' && Number.isFinite(t)
+    );
+    room.disconnectDeadlineMs =
+      dcTimes.length > 0 ? Math.min(...dcTimes) + DISCONNECT_GRACE_MS : undefined;
+
+    const candidates = [room.turnDeadlineMs, room.disconnectDeadlineMs].filter(
+      (t): t is number => typeof t === 'number' && Number.isFinite(t)
+    );
+    if (candidates.length === 0) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.ctx.storage.setAlarm(Math.min(...candidates));
+  }
+
+  private async onSeatDisconnected(room: StoredRoom, seat: Side): Promise<void> {
+    if (!room.game || room.game.status !== 'playing') return;
+    if (this.sockets[seat]) return;
+    room.disconnectedAt = {
+      ...(room.disconnectedAt ?? {}),
+      [seat]: Date.now()
+    };
+    await this.rescheduleAlarm(room);
+    await this.persist();
   }
 
   private broadcastState(room: StoredRoom, previousMaxEventId: number): void {
@@ -662,19 +755,94 @@ export class MatchRoom {
 
   async alarm(): Promise<void> {
     const saved = await this.ctx.storage.get<StoredRoom>('room');
-    if (!saved || !saved.game || saved.game.status !== 'playing') return;
-    this.room = saved;
-    const prevMaxId = saved.game.nextEventId - 1;
-    const volley = resolveAllPendingAttacks(saved.game, saved.game.activeSide);
-    saved.game = volley.state;
-    if (saved.game.status === 'playing') {
-      saved.game = endTurn(saved.game);
-    } else {
-      saved.endReason = saved.game.endReason ?? 'core_zero';
+    if (!saved || !saved.game || saved.game.status !== 'playing') {
+      await this.ctx.storage.deleteAlarm();
+      return;
     }
-    await this.scheduleTurnAlarm(saved);
+    this.room = saved;
+    const now = Date.now();
+
+    const expiredSeats: Side[] = (['player', 'ai'] as Side[]).filter((seat) => {
+      const dcAt = saved.disconnectedAt?.[seat];
+      return typeof dcAt === 'number' && !this.sockets[seat] && now >= dcAt + DISCONNECT_GRACE_MS;
+    });
+
+    if (expiredSeats.length > 0) {
+      const prevMaxId = saved.game.nextEventId - 1;
+      const bothDisconnected = !this.sockets.player && !this.sockets.ai;
+
+      if (bothDisconnected) {
+        const playerDc = saved.disconnectedAt?.player ?? now;
+        const aiDc = saved.disconnectedAt?.ai ?? now;
+        const winnerSide: Side = playerDc <= aiDc ? 'ai' : 'player';
+        saved.game.status = winnerSide === 'player' ? 'victory' : 'defeat';
+        saved.game.endReason = 'disconnect_timeout';
+        saved.endReason = 'disconnect_timeout';
+        saved.game.log = [
+          {
+            id: saved.game.nextEventId++,
+            kind: 'win' as const,
+            side: winnerSide,
+            text: 'Ambos os jogadores desconectaram. Partida encerrada por inatividade.'
+          },
+          ...saved.game.log
+        ].slice(0, 60);
+      } else {
+        const timedOutSeat = expiredSeats[0];
+        const winnerSide: Side = timedOutSeat === 'player' ? 'ai' : 'player';
+        const loser = saved.game.players[timedOutSeat];
+        loser.coreHp = 0;
+        saved.game.status = winnerSide === 'player' ? 'victory' : 'defeat';
+        saved.game.endReason = 'disconnect_timeout';
+        saved.endReason = 'disconnect_timeout';
+        saved.game.log = [
+          {
+            id: saved.game.nextEventId++,
+            kind: 'win' as const,
+            side: winnerSide,
+            text: `${loser.name} desconectou por mais de 45s.`
+          },
+          ...saved.game.log
+        ].slice(0, 60);
+      }
+
+      await this.rescheduleAlarm(saved);
+      await this.persist();
+      this.broadcastState(saved, prevMaxId);
+      await this.notifyMatchEnded(saved);
+      return;
+    }
+
+    // Safety net: if the Durable Object restarted and lost socket references, arm disconnect grace
+    // for absent sockets so alarm() can never loop indefinitely on an abandoned room.
+    if (!this.sockets.player && !this.sockets.ai) {
+      saved.disconnectedAt = {
+        player: saved.disconnectedAt?.player ?? now,
+        ai: saved.disconnectedAt?.ai ?? now
+      };
+    }
+
+    if (typeof saved.turnDeadlineMs === 'number' && now >= saved.turnDeadlineMs) {
+      const prevMaxId = saved.game.nextEventId - 1;
+      const volley = resolveAllPendingAttacks(saved.game, saved.game.activeSide);
+      saved.game = volley.state;
+      if (saved.game.status === 'playing') {
+        saved.game = endTurn(saved.game);
+        this.resetTurnDeadline(saved, now);
+      } else {
+        saved.endReason = saved.game.endReason ?? 'core_zero';
+      }
+      await this.rescheduleAlarm(saved);
+      await this.persist();
+      this.broadcastState(saved, prevMaxId);
+      if (saved.game.status !== 'playing') {
+        await this.notifyMatchEnded(saved);
+      }
+      return;
+    }
+
+    await this.rescheduleAlarm(saved);
     await this.persist();
-    this.broadcastState(saved, prevMaxId);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -695,6 +863,9 @@ export class MatchRoom {
         delete this.sockets[seat];
         const other: Side = seat === 'player' ? 'ai' : 'player';
         safeSend(this.sockets[other], { type: 'OPPONENT_STATUS', connected: false });
+        this.actionChain = this.actionChain
+          .then(() => this.onSeatDisconnected(room, seat))
+          .catch(() => {});
       }
     };
 
@@ -765,11 +936,19 @@ export class MatchRoom {
       this.sockets[seat] = ws;
       this.socketSeat.set(ws, seat);
 
+      if (room.disconnectedAt?.[seat] !== undefined) {
+        const nextDc = { ...room.disconnectedAt };
+        delete nextDc[seat];
+        room.disconnectedAt = Object.keys(nextDc).length > 0 ? nextDc : undefined;
+      }
+
       const other: Side = seat === 'player' ? 'ai' : 'player';
       safeSend(this.sockets[other], { type: 'OPPONENT_STATUS', connected: true });
 
       if (room.seats.player && room.seats.ai && !room.game) {
-        const roomHandSize = room.seats.player.handSize ?? room.seats.ai.handSize ?? 4;
+        const playerPref = room.seats.player.handSize;
+        const aiPref = room.seats.ai.handSize;
+        const roomHandSize = playerPref ?? aiPref ?? 4;
         room.game = createOnlineGameState(
           room.seats.player.nickname,
           room.seats.player.deck,
@@ -778,13 +957,26 @@ export class MatchRoom {
           Math.random,
           roomHandSize
         );
+        if (playerPref !== undefined && aiPref !== undefined && playerPref !== aiPref) {
+          room.game.log = [
+            {
+              id: room.game.nextEventId++,
+              kind: 'phase' as const,
+              side: 'player' as const,
+              text: `Regra da sala privada: mão de ${roomHandSize} cartas (definida por ${room.seats.player.nickname}).`
+            },
+            ...room.game.log
+          ].slice(0, 60);
+        }
         room.endReason = undefined;
-        await this.scheduleTurnAlarm(room);
+        this.resetTurnDeadline(room);
+        await this.rescheduleAlarm(room);
         await this.persist();
         this.broadcastState(room, 0);
         return;
       }
 
+      await this.rescheduleAlarm(room);
       await this.persist();
       if (room.game) {
         this.sendSingleState(room, seat);
@@ -802,13 +994,19 @@ export class MatchRoom {
     }
 
     const action = parsed as unknown as ClientActionMessage;
+    const actionId = this.normalizeActionId((parsed as { actionId?: unknown }).actionId);
+    if (this.isDuplicateAction(room, actionId)) {
+      return;
+    }
 
     if (action.type === 'SURRENDER') {
       if (room.game.status !== 'playing') return;
+      this.markActionProcessed(room, actionId);
       const prevMaxId = room.game.nextEventId - 1;
       const loser = room.game.players[seat];
       loser.coreHp = 0;
       room.game.status = seat === 'player' ? 'defeat' : 'victory';
+      room.game.endReason = 'surrender';
       room.endReason = 'surrender';
       const winnerSide: Side = seat === 'player' ? 'ai' : 'player';
       room.game.log = [
@@ -820,9 +1018,10 @@ export class MatchRoom {
         },
         ...room.game.log
       ].slice(0, 60);
-      await this.scheduleTurnAlarm(room);
+      await this.rescheduleAlarm(room);
       await this.persist();
       this.broadcastState(room, prevMaxId);
+      await this.notifyMatchEnded(room);
       return;
     }
 
@@ -920,8 +1119,9 @@ export class MatchRoom {
         room.game = volley.state;
         if (room.game.status === 'playing') {
           room.game = endTurn(room.game);
+          this.resetTurnDeadline(room);
         }
-        await this.scheduleTurnAlarm(room);
+        await this.rescheduleAlarm(room);
         break;
       }
       default: {
@@ -930,13 +1130,18 @@ export class MatchRoom {
       }
     }
 
+    this.markActionProcessed(room, actionId);
+
     if (room.game.status !== 'playing') {
       room.endReason = room.game.endReason ?? 'core_zero';
-      await this.scheduleTurnAlarm(room);
+      await this.rescheduleAlarm(room);
     }
 
     await this.persist();
     this.broadcastState(room, prevMaxId);
+    if (room.game.status !== 'playing') {
+      await this.notifyMatchEnded(room);
+    }
   }
 }
 

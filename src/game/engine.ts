@@ -65,6 +65,13 @@ export interface CombatEvent {
   amount?: number;
   text: string;
   hiddenText?: string;
+  cardId?: string;
+  fromCardId?: string;
+  relicId?: string;
+  targetCardId?: string;
+  hideCardIdForOpponent?: boolean;
+  effectTag?: 'chain' | 'solar_surge' | 'stone_thorns';
+  mitigated?: boolean;
 }
 
 export interface GameState {
@@ -92,6 +99,7 @@ export const BOARD_SLOTS = 3;
 export const STARTING_CORE_HP = 30;
 export const MAX_ENERGY_CAP = 10;
 export const MAX_HAND_SIZE = 7;
+export const MAX_RELICS_PER_CREATURE = 2;
 export const STARTING_HAND_SIZE = DEFAULT_HAND_SIZE;
 
 export function shuffleWithRng<T>(items: T[], rng: () => number = Math.random): T[] {
@@ -287,6 +295,7 @@ function toFilteredCreature(c: BoardCreature | null, hideIfUnrevealed: boolean =
 }
 
 export function mapEventForSeat(ev: CombatEvent, seat: Side): FilteredLogEvent {
+  const hideCardId = ev.side !== seat && Boolean(ev.hideCardIdForOpponent);
   return {
     id: ev.id,
     kind: ev.kind,
@@ -295,7 +304,12 @@ export function mapEventForSeat(ev: CombatEvent, seat: Side): FilteredLogEvent {
     targetSide: ev.targetSide ? (ev.targetSide === seat ? 'me' : 'opponent') : undefined,
     targetSlot: ev.targetSlot,
     amount: ev.amount,
-    text: ev.side !== seat && ev.hiddenText ? ev.hiddenText : ev.text
+    text: ev.side !== seat && ev.hiddenText ? ev.hiddenText : ev.text,
+    cardId: hideCardId ? undefined : ev.cardId,
+    fromCardId: hideCardId ? undefined : ev.fromCardId,
+    relicId: ev.relicId,
+    effectTag: ev.effectTag,
+    mitigated: ev.mitigated
   };
 }
 
@@ -460,6 +474,8 @@ function deployOpeningDefender(state: GameState, side: Side, preferredSlot: numb
     kind: 'summon',
     side,
     slot,
+    cardId: pick.card.id,
+    hideCardIdForOpponent: true,
     text: `${defenderPlayer.name} posicionou ${pick.card.name} em defesa inicial (Pos. ${slot + 1}).`,
     hiddenText: `${defenderPlayer.name} posicionou uma carta oculta em defesa inicial (Pos. ${slot + 1}).`
   });
@@ -665,6 +681,8 @@ export function summonCreature(
     kind: 'summon',
     side,
     slot,
+    cardId: card.id,
+    hideCardIdForOpponent: true,
     text: `${player.name} invocou ${card.name} na posição ${slot + 1}.`,
     hiddenText: `${player.name} posicionou uma carta oculta na posição ${slot + 1}.`
   });
@@ -697,7 +715,8 @@ export function evolveCreature(
   if (!creature || isCreatureDefeated(creature)) {
     return { state, ok: false, error: 'Criatura abatida (DEF 0) não pode evoluir.' };
   }
-  const previousName = CARD_MAP[creature.cardId]?.name ?? creature.cardId;
+  const previousCardId = creature.cardId;
+  const previousName = CARD_MAP[previousCardId]?.name ?? previousCardId;
 
   player.energy -= target.cost;
   // Preserve absolute damage taken, relics, temp buffs, permanent relic bonuses, and board position!
@@ -725,6 +744,8 @@ export function evolveCreature(
     kind: 'evolve',
     side,
     slot,
+    cardId: target.id,
+    fromCardId: previousCardId,
     text: `${previousName} evoluiu para ${target.name} (dano preservado: ${creature.damageTaken}).`
   });
 
@@ -780,6 +801,9 @@ export function equipRelic(
   if (!target || isCreatureDefeated(target)) {
     return { state, ok: false, error: 'Escolha uma criatura aliada viva.' };
   }
+  if (target.relics.length >= MAX_RELICS_PER_CREATURE) {
+    return { state, ok: false, error: `Limite de ${MAX_RELICS_PER_CREATURE} relíquias por criatura.` };
+  }
   if (player.energy < card.cost) {
     return { state, ok: false, error: 'Energia insuficiente.' };
   }
@@ -798,6 +822,9 @@ export function equipRelic(
     kind: 'relic',
     side,
     slot,
+    relicId: card.id,
+    cardId: target.cardId,
+    hideCardIdForOpponent: !target.revealed,
     text: `${card.name} equipada em ${CARD_MAP[target.cardId]?.name}.`,
     hiddenText: target.revealed
       ? undefined
@@ -862,6 +889,14 @@ export function castSpell(
 
   switch (card.spellEffect) {
     case 'direct_damage_2': {
+      const hasEnemyCreature = enemy.board.some((c) => c !== null);
+      if (targetSlot !== undefined) {
+        if (targetSlot < 0 || targetSlot >= BOARD_SLOTS || !enemy.board[targetSlot]) {
+          if (hasEnemyCreature) {
+            return { state, ok: false, error: 'Escolha uma criatura inimiga em campo.' };
+          }
+        }
+      }
       player.energy -= card.cost;
       removeHandCard(player, handIndex);
       player.discard.push(card.id);
@@ -877,6 +912,7 @@ export function castSpell(
             slot: tSlot,
             targetSide: enemySide,
             targetSlot: tSlot,
+            cardId: target.cardId,
             text: `${targetCardName} foi revelada pelo impacto de ${card.name} (Pos. ${tSlot + 1})!`
           });
         }
@@ -888,6 +924,8 @@ export function castSpell(
           targetSide: enemySide,
           targetSlot: tSlot,
           amount: dealt,
+          cardId: card.id,
+          mitigated: dealt < 2,
           text: `${card.name} causou ${dealt} de dano em ${targetCardName}${mitigatedNote}.`
         });
         resolveDeaths(state, enemySide);
@@ -900,6 +938,7 @@ export function castSpell(
           targetSide: enemySide,
           targetSlot: 'core',
           amount: 2,
+          cardId: card.id,
           text: `${card.name} atingiu o Núcleo adversário (-2 HP).`
         });
         checkVictory(state);
@@ -922,6 +961,7 @@ export function castSpell(
               slot: i,
               targetSide: enemySide,
               targetSlot: i,
+              cardId: enemyCreature.cardId,
               text: `${eName} foi revelada por ${card.name} (Pos. ${i + 1})!`
             });
           }
@@ -933,6 +973,7 @@ export function castSpell(
         side,
         targetSide: enemySide,
         amount: 1,
+        cardId: card.id,
         text: `${card.name} atingiu todas as criaturas inimigas (-1 DEF).`
       });
       resolveDeaths(state, enemySide);
@@ -955,6 +996,7 @@ export function castSpell(
         targetSide: side,
         targetSlot: slot,
         amount: 2,
+        cardId: card.id,
         text: `${card.name}: +2 ATQ neste turno para ${CARD_MAP[ally.cardId]?.name}.`,
         hiddenText: ally.revealed
           ? undefined
@@ -980,6 +1022,7 @@ export function castSpell(
         targetSide: side,
         targetSlot: slot,
         amount: healed,
+        cardId: card.id,
         text: `${card.name} restaurou ${healed} de DEF em ${CARD_MAP[creature.cardId]?.name}.`,
         hiddenText: creature.revealed
           ? undefined
@@ -1008,6 +1051,7 @@ export function castSpell(
         targetSide: side,
         targetSlot: 'core',
         amount: 2,
+        cardId: card.id,
         text: `${card.name}: +2 Vida ao Núcleo e +1 DEF temporária${protectedCreature ? ` em ${CARD_MAP[protectedCreature.cardId]?.name}` : ''}.`,
         hiddenText:
           protectedCreature && !protectedCreature.revealed
@@ -1025,6 +1069,7 @@ export function castSpell(
         makeEvent(state, {
           kind: 'draw',
           side,
+          cardId: card.id,
           text:
             drawn === 0
               ? `${card.name}: não há mais cartas no grimório de ${player.name}.`
@@ -1080,6 +1125,7 @@ function resolveDeaths(state: GameState, side: Side): number {
         kind: 'destroy',
         side,
         slot: i,
+        cardId: c.cardId,
         text: `${name} foi derrotada.`
       });
     }
@@ -1144,6 +1190,7 @@ export function discardCardFromHand(
       kind: 'discard',
       side,
       amount: energyGained,
+      cardId: card.id,
       text: `${player.name} descartou ${card.name} (${gainLabel}).`
     });
     return { state, ok: true, discardedCardId: card.id, energyGained };
@@ -1160,6 +1207,7 @@ export function discardCardFromHand(
       kind: 'discard',
       side,
       amount: energyGained,
+      cardId: card.id,
       text: `${player.name} descartou ${card.name} (${gainLabel}) — escolha 1 de ${offeredCardIds.length} cartas para a próxima rodada.`,
       hiddenText: `${player.name} descartou ${card.name} (${gainLabel}) e prepara uma escolha no grimório.`
     });
@@ -1168,6 +1216,7 @@ export function discardCardFromHand(
       kind: 'discard',
       side,
       amount: energyGained,
+      cardId: card.id,
       text: `${player.name} descartou ${card.name} (${gainLabel}).`
     });
   }
@@ -1207,6 +1256,8 @@ export function resolveDiscardPick(
   makeEvent(state, {
     kind: 'draw',
     side,
+    cardId: chosenCardId,
+    hideCardIdForOpponent: true,
     text: `${player.name} reservou ${chosenName} para sacar na próxima rodada.`,
     hiddenText: `${player.name} reservou 1 carta oculta para sacar na próxima rodada.`
   });
@@ -1300,6 +1351,7 @@ export function swapCardInHand(
     kind: 'discard',
     side,
     amount: 0,
+    cardId: card.id,
     text: drawnName
       ? `${player.name} trocou ${card.name} por ${drawnName} (Grátis).`
       : `${player.name} trocou ${card.name} por uma nova carta (Grátis).`,
@@ -1363,6 +1415,7 @@ export function resolveAttack(
       kind: 'reveal',
       side,
       slot: attackerSlot,
+      cardId: attackerDef.id,
       text: `${attackerDef.name} foi revelada ao atacar (Pos. ${attackerSlot + 1})!`
     });
   }
@@ -1400,6 +1453,7 @@ export function resolveAttack(
       targetSide: enemySide,
       targetSlot: 'core',
       amount: dmg,
+      cardId: attackerDef.id,
       text: `${attackerDef.name} atacou o Núcleo diretamente (${dmg} dano${hasArcaneResonance ? ', Ressonância +1' : ''}).`
     });
     checkVictory(state);
@@ -1413,6 +1467,7 @@ export function resolveAttack(
         slot: targetSlot,
         targetSide: enemySide,
         targetSlot,
+        cardId: defenderDef.id,
         text: `${defenderDef.name} foi revelada ao defender a Pos. ${targetSlot + 1}!`
       });
     }
@@ -1426,7 +1481,9 @@ export function resolveAttack(
     // Retaliation only triggers against defenders with stone_thorns (bypassed by wind_pierce)
     retaliation = 0;
     const defenderHpBefore = getCreatureCurrentDef(defender);
+    const shellWasReady = !ignoreShield && defenderDef.talent === 'obsidian_shell' && !defender.shellUsedThisTurn;
     damageDealt = applyDamageToCreature(state, enemySide, targetSlot, rawAtk, ignoreShield);
+    const primaryMitigated = shellWasReady && damageDealt < rawAtk;
     if (side === 'player') {
       state.stats.playerDamageDealt += Math.min(damageDealt, defenderHpBefore);
     }
@@ -1444,6 +1501,8 @@ export function resolveAttack(
       targetSide: enemySide,
       targetSlot,
       amount: damageDealt,
+      cardId: attackerDef.id,
+      mitigated: primaryMitigated,
       text: `${attackerDef.name} → ${defenderDef.name}: ${damageDealt} dano${modText}${extraSuffix}.`
     });
 
@@ -1457,6 +1516,8 @@ export function resolveAttack(
           targetSide: side,
           targetSlot: attackerSlot,
           amount: retaliation,
+          cardId: defenderDef.id,
+          effectTag: 'stone_thorns',
           text: `Espinhos de Rocha: ${defenderDef.name} retaliou ${retaliation} de dano em ${attackerDef.name}.`
         });
       }
@@ -1472,6 +1533,8 @@ export function resolveAttack(
         targetSide: enemySide,
         targetSlot: 'core',
         amount: 1,
+        cardId: attackerDef.id,
+        effectTag: 'solar_surge',
         text: `Pulso Solar: ${attackerDef.name} causou 1 de dano extra ao Núcleo.`
       });
     }
@@ -1491,6 +1554,7 @@ export function resolveAttack(
           slot: nextSlot,
           targetSide: enemySide,
           targetSlot: nextSlot,
+          cardId: nextEnemy.cardId,
           text: `${nextName} foi revelada na Pos. ${nextSlot + 1}!`
         });
       }
@@ -1522,6 +1586,9 @@ export function resolveAttack(
         targetSide: enemySide,
         targetSlot: nextSlot,
         amount: absorbed,
+        cardId: attackerDef.id,
+        effectTag: 'chain',
+        mitigated: mitigated > 0,
         text: `Ataque em sequência: ${attackerDef.name} atingiu ${nextName} (${absorbed} dano${nextModText}${shieldNote}).`
       });
     }
@@ -1534,6 +1601,7 @@ export function resolveAttack(
         kind: 'buff',
         side,
         slot: attackerSlot,
+        cardId: attackerDef.id,
         text: `Fúria Crescente: ${attackerDef.name} ganhou +1 ATQ permanente.`
       });
     }
@@ -1582,8 +1650,8 @@ export function endTurn(inputState: GameState): GameState {
   for (let i = 0; i < BOARD_SLOTS; i++) {
     const c = endingPlayer.board[i];
     if (!c) continue;
-    const hasPearl = c.relics.some((rid) => CARD_MAP[rid]?.relicEffect === 'pearl_amulet');
-    if (hasPearl && endingPlayer.coreHp < endingPlayer.maxCoreHp) {
+    const pearlRelicId = c.relics.find((rid) => CARD_MAP[rid]?.relicEffect === 'pearl_amulet');
+    if (pearlRelicId && endingPlayer.coreHp < endingPlayer.maxCoreHp) {
       endingPlayer.coreHp = Math.min(endingPlayer.maxCoreHp, endingPlayer.coreHp + 1);
       makeEvent(state, {
         kind: 'heal',
@@ -1592,6 +1660,9 @@ export function endTurn(inputState: GameState): GameState {
         targetSide: endingSide,
         targetSlot: 'core',
         amount: 1,
+        relicId: pearlRelicId,
+        cardId: c.cardId,
+        hideCardIdForOpponent: !c.revealed,
         text: `Amuleto de Pérola (${CARD_MAP[c.cardId]?.name ?? 'Criatura'}): +1 Vida no Núcleo.`,
         hiddenText: c.revealed ? undefined : `Amuleto de Pérola (carta oculta Pos. ${i + 1}): +1 Vida no Núcleo.`
       });
@@ -1646,6 +1717,8 @@ export function endTurn(inputState: GameState): GameState {
         targetSide: nextSide,
         targetSlot: i,
         amount: 1,
+        cardId: c.cardId,
+        hideCardIdForOpponent: !c.revealed,
         text: `Maré Serena (${def.name}): recuperou +1 de DEF.`,
         hiddenText: c.revealed ? undefined : `Carta oculta (Pos. ${i + 1}): recuperou +1 de DEF.`
       });
@@ -1673,6 +1746,8 @@ export function endTurn(inputState: GameState): GameState {
           targetSide: nextSide,
           targetSlot: mostWoundedSlot,
           amount: 1,
+          cardId: c.cardId,
+          hideCardIdForOpponent: !(c.revealed && ally.revealed),
           text: `Seiva Viva (${def.name}): curou +1 de DEF em ${allyName}.`,
           hiddenText:
             c.revealed && ally.revealed
@@ -1700,6 +1775,8 @@ export function endTurn(inputState: GameState): GameState {
         kind: 'draw',
         side: nextSide,
         amount: 1,
+        cardId: reservedId,
+        hideCardIdForOpponent: true,
         text: `Carta reservada recebida: ${reservedName}.`,
         hiddenText: `${nextPlayer.name} recebeu sua carta reservada.`
       });
@@ -1852,8 +1929,10 @@ function computeInicianteAction(state: GameState): AiActionStep {
       }
     }
 
-    // Equip affordable relics onto the first available ally so relics aren't left rotting in hand
-    const occupiedSlots = [0, 1, 2].filter((s) => ai.board[s] !== null);
+    // Equip affordable relics onto the first available ally below the relic cap
+    const occupiedSlots = [0, 1, 2].filter(
+      (s) => ai.board[s] !== null && ai.board[s]!.relics.length < MAX_RELICS_PER_CREATURE
+    );
     if (occupiedSlots.length > 0) {
       const relicIdx = ai.hand.findIndex((id) => {
         const c = CARD_MAP[id];
@@ -1938,13 +2017,16 @@ function computeIntermediarioAction(state: GameState): AiActionStep {
     }
 
     const occupiedSlots = [0, 1, 2].filter((s) => ai.board[s] !== null);
-    if (occupiedSlots.length > 0) {
+    const relicTargetSlots = occupiedSlots.filter(
+      (s) => ai.board[s]!.relics.length < MAX_RELICS_PER_CREATURE
+    );
+    if (relicTargetSlots.length > 0) {
       const relicIdx = ai.hand.findIndex((id) => {
         const c = CARD_MAP[id];
         return c?.category === 'relic' && c.cost <= ai.energy;
       });
       if (relicIdx >= 0) {
-        const strongestSlot = occupiedSlots.sort(
+        const strongestSlot = relicTargetSlots.sort(
           (a, b) => getCreatureAttack(ai.board[b]!) - getCreatureAttack(ai.board[a]!)
         )[0];
         return { type: 'relic', handIndex: relicIdx, slot: strongestSlot };
@@ -2217,13 +2299,16 @@ function computeAvancadoAction(state: GameState): AiActionStep {
 
     // 6. Equip relics onto highest-value evolved / durable carry
     const occupiedSlots = [0, 1, 2].filter((s) => ai.board[s] !== null);
-    if (occupiedSlots.length > 0) {
+    const relicTargetSlots = occupiedSlots.filter(
+      (s) => ai.board[s]!.relics.length < MAX_RELICS_PER_CREATURE
+    );
+    if (relicTargetSlots.length > 0) {
       const relicIdx = ai.hand.findIndex((id) => {
         const c = CARD_MAP[id];
         return c?.category === 'relic' && c.cost <= ai.energy;
       });
       if (relicIdx >= 0) {
-        const carrySlot = occupiedSlots.sort((a, b) => {
+        const carrySlot = relicTargetSlots.sort((a, b) => {
           const ca = ai.board[a]!;
           const cb = ai.board[b]!;
           const sa = (CARD_MAP[ca.cardId]?.stage ?? 1) * 3 + getCreatureCurrentDef(ca) + getCreatureAttack(ca);
@@ -2314,7 +2399,7 @@ function computeMestreAction(state: GameState): AiActionStep {
       } else if (card.category === 'relic') {
         for (let slot = 0; slot < BOARD_SLOTS; slot++) {
           const ally = ai.board[slot];
-          if (!ally) continue;
+          if (!ally || ally.relics.length >= MAX_RELICS_PER_CREATURE) continue;
           const allyDef = CARD_MAP[ally.cardId];
           let score = 3.5 + (allyDef?.stage ?? 1) * 2.8 + getCreatureCurrentDef(ally) * 0.9;
           if (ally.relics.length >= 1) score += 1.2; // Reward stacking on protected carry

@@ -148,14 +148,24 @@ function getSortedEffectCandidates(catalog: CardDef[], isRelic: boolean): CardDe
  * back to its exact spell/relic CardDef without leaking hidden board creatures.
  */
 export function matchEnemyEffectCard(
-  event: { kind: string; text: string },
+  event: { kind: string; text: string; cardId?: string; relicId?: string },
   catalog: CardDef[]
 ): CardDef | null {
-  const lower = event.text.toLowerCase();
   const isRelicEvent = event.kind === 'relic';
   const isSpellEvent = event.kind === 'spell' || event.kind === 'heal' || event.kind === 'draw';
   if (!isRelicEvent && !isSpellEvent) return null;
 
+  if (isRelicEvent && event.relicId) {
+    return catalog.find((c) => c.id === event.relicId && c.category === 'relic') ?? null;
+  }
+  if (isSpellEvent) {
+    if (event.relicId) return null;
+    if (event.cardId) {
+      return catalog.find((c) => c.id === event.cardId && c.category === 'spell') ?? null;
+    }
+  }
+
+  const lower = event.text.toLowerCase();
   const candidates = getSortedEffectCandidates(catalog, isRelicEvent);
   return candidates.find((c) => lower.includes(c.name.toLowerCase())) ?? null;
 }

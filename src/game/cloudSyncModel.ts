@@ -54,6 +54,8 @@ export function sanitizeNickname(raw: unknown): string {
   return str.length >= 1 ? str : 'Desperto';
 }
 
+export const MAX_DISCOVERED_IDS = 128;
+
 export function sanitizeDiscoveredIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const clean: string[] = [];
@@ -62,7 +64,7 @@ export function sanitizeDiscoveredIds(raw: unknown): string[] {
     if (typeof item === 'string' && item.length > 0 && !seen.has(item)) {
       seen.add(item);
       clean.push(item);
-      if (clean.length >= 30) break;
+      if (clean.length >= MAX_DISCOVERED_IDS) break;
     }
   }
   return clean;
